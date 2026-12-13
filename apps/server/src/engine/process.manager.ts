@@ -27,6 +27,7 @@ export class ProcessManager extends EventEmitter {
   constructor(
     private readonly adapter: PlatformAdapter,
     logDir?: string,
+    private readonly settings?: { get: () => import('@workbeach/shared').Settings },
   ) {
     super();
     this.runner = new PipelineRunner(adapter, logDir);
@@ -51,6 +52,9 @@ export class ProcessManager extends EventEmitter {
 
     try {
       const results = await this.runner.run(mod.start, {
+        // 模块的每个步骤按自己的 runtime 配置解析（Java / JS / Python）
+        settings: this.settings?.get(),
+        vars: { WB_MODULE_NAME: mod.name },
         observer: {
           // step.name 来自用户模块配置，属于用户数据，原样透传
           onStepStart: (step) => this.setStatus(mod.id, 'starting', { currentStep: step.name }),
@@ -80,7 +84,10 @@ export class ProcessManager extends EventEmitter {
     this.setStatus(mod.id, 'stopping');
     this.stopMonitoring(mod.id);
     try {
-      await this.runner.run(mod.stop);
+      await this.runner.run(mod.stop, {
+        settings: this.settings?.get(),
+        vars: { WB_MODULE_NAME: mod.name },
+      });
     } catch (err) {
       // 停止失败不阻断状态置为 stopped
     }

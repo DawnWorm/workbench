@@ -331,6 +331,7 @@ export class Store {
     if (t.command) payload.command = t.command;
     if (t.file) payload.file = t.file;
     if (t.app) payload.app = t.app;
+    if (t.runtimeOverride) payload.runtimeOverride = t.runtimeOverride;
     return payload;
   }
 
@@ -353,6 +354,7 @@ export class Store {
     if (payload.command) out.command = payload.command as Tool['command'];
     if (payload.file) out.file = payload.file as Tool['file'];
     if (payload.app) out.app = payload.app as Tool['app'];
+    if (payload.runtimeOverride) out.runtimeOverride = payload.runtimeOverride as Tool['runtimeOverride'];
     return out;
   }
 

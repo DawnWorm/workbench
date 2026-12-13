@@ -3,8 +3,9 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Step } from '@workbeach/shared';
-import type { PlatformAdapter, InstalledApp } from './adapter.js';
+import type { ResolvedRuntime, Step } from '@workbeach/shared';
+import { buildLanguageArgs, type PlatformAdapter, type InstalledApp } from './adapter.js';
+import { which } from '../services/runtime.detector.js';
 
 const execFileP = promisify(execFile);
 
@@ -316,7 +317,19 @@ export class LinuxAdapter implements PlatformAdapter {
     return name;
   }
 
-  buildSpawnArgs(step: Step): { cmd: string; args: string[] } {
+  buildSpawnArgs(step: Step, runtime?: ResolvedRuntime, programArgs: string[] = []): { cmd: string; args: string[] } {
+    const language = buildLanguageArgs(runtime, programArgs);
+    if (language) return language;
+    // PowerShell Core 若已安装，可直接执行 .ps1 / powershell 内联
+    const pwsh = which('pwsh') ?? which('powershell');
+    if (pwsh) {
+      if (step.type === 'script-file' && step.command.toLowerCase().endsWith('.ps1')) {
+        return { cmd: pwsh, args: ['-NoProfile', '-File', step.command] };
+      }
+      if (step.type === 'inline' && step.shell === 'powershell') {
+        return { cmd: pwsh, args: ['-NoProfile', '-Command', step.command] };
+      }
+    }
     // Windows 专用 shell 在 Linux 上回落 bash；shell 缺失时默认 bash
     const shell =
       step.shell === 'cmd' || step.shell === 'powershell' ? 'bash' : step.shell || 'bash';

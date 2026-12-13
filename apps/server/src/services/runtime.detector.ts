@@ -1,0 +1,310 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { RuntimeKind } from '@workbeach/shared';
+
+const execFileP = promisify(execFile);
+
+export interface DetectedInterpreter {
+  /** 绝对路径 */
+  path: string;
+  version: string;
+  checkedAt: number;
+}
+
+/** 在 PATH（以及 Windows PATHEXT）中定位可执行文件，不经过 shell */
+export function which(command: string): string | undefined {
+  if (command.includes('/') || command.includes('\\')) {
+    return fs.existsSync(command) ? path.resolve(command) : undefined;
+  }
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+    : [''];
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${command}${ext}`);
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && (process.platform === 'win32' || (st.mode & 0o111) !== 0)) {
+          return candidate;
+        }
+      } catch {
+        /* 继续找 */
+      }
+    }
+  }
+  return undefined;
+}
+
+function run(args: string[], timeout = 2500): Promise<string> {
+  return execFileP(args[0], args.slice(1), {
+    timeout,
+    windowsHide: true,
+    env: process.env,
+  }).then((r) => `${r.stdout}${r.stderr}`.trim());
+}
+
+/** 从脚本所在目录向上寻找虚拟环境的解释器 */
+function findVenv(scriptPath: string | undefined, kind: RuntimeKind): string | undefined {
+  if (!scriptPath || kind !== 'python') return undefined;
+  let dir = path.dirname(path.resolve(scriptPath));
+  for (let i = 0; i < 6; i++) {
+    const candidates = process.platform === 'win32'
+      ? ['.venv/Scripts/python.exe', 'venv/Scripts/python.exe']
+      : ['.venv/bin/python', 'venv/bin/python'];
+    for (const rel of candidates) {
+      const p = path.join(dir, rel);
+      if (fs.existsSync(p)) return p;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
+/** 从本机已安装版本目录里找解释器（nvm / uv），不执行版本切换命令 */
+function installedVersionCandidates(kind: RuntimeKind, version?: string): string[] {
+  if (!version) return [];
+  const home = os.homedir();
+  const v = version.startsWith('v') ? version : `v${version}`;
+  if (kind === 'node') {
+    return [path.join(home, '.nvm', 'versions', 'node', v, 'bin', process.platform === 'win32' ? 'node.exe' : 'node')];
+  }
+  if (kind === 'python') {
+    const root = path.join(home, '.local', 'share', 'uv', 'python');
+    try {
+      return fs.readdirSync(root)
+        .filter((d) => d.startsWith(`cpython-${version.replace(/^v/, '')}`))
+        .map((d) => path.join(root, d, 'bin', process.platform === 'win32' ? 'python.exe' : 'python3'));
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function baseCandidates(kind: RuntimeKind): string[] {
+  switch (kind) {
+    case 'python':
+      return process.platform === 'win32' ? ['py -3', 'python3', 'python'] : ['python3', 'python'];
+    case 'node':
+      return ['node'];
+    case 'java': {
+      const fromHome = process.env.JAVA_HOME
+        ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
+        : undefined;
+      return [...(fromHome ? [fromHome] : []), 'java'];
+    }
+    case 'shell':
+      return [process.platform === 'win32' ? 'cmd' : 'bash'];
+  }
+}
+
+/**
+ * 探测解释器：返回绝对路径与版本。
+ * 候选顺序：用户显式指定 → 项目虚拟环境 → PATH 上的标准命令。
+ * 探测失败返回 undefined，由调用方给出友好提示，不让 spawn 裸报 ENOENT。
+ */
+export async function detectInterpreter(
+  kind: RuntimeKind,
+  opts: { preferred?: string; scriptPath?: string; desiredVersion?: string } = {},
+): Promise<DetectedInterpreter | undefined> {
+  const candidates = [
+    ...(opts.preferred ? [opts.preferred] : []),
+    ...installedVersionCandidates(kind, opts.desiredVersion),
+    ...(findVenv(opts.scriptPath, kind) ? [findVenv(opts.scriptPath, kind)!] : []),
+    ...baseCandidates(kind),
+  ];
+
+  for (const candidate of candidates) {
+    // 支持 "py -3" 这类带参数的候选，仅用于版本探测；最终仍解析出绝对路径
+    const [name, ...prefixArgs] = candidate.split(' ');
+    const resolved = which(name);
+    if (!resolved) continue;
+    try {
+      const version = await probeVersion(kind, [resolved, ...prefixArgs]);
+      if (!version) continue;
+      // py launcher 解析出的真实解释器路径优先作为最终 path
+      let finalPath = resolved;
+      if (kind === 'python' && name.toLowerCase() === 'py') {
+        try {
+          const out = await run([resolved, ...prefixArgs, '-c', 'import sys;print(sys.executable)']);
+          const p = out.split('\n').map((l) => l.trim()).find((l) => l && fs.existsSync(l));
+          if (p) finalPath = p;
+        } catch {
+          /* 保持 launcher 路径 */
+        }
+      }
+      return { path: finalPath, version, checkedAt: Date.now() };
+    } catch {
+      /* 换下一个候选 */
+    }
+  }
+  return undefined;
+}
+
+async function probeVersion(kind: RuntimeKind, argv: string[]): Promise<string | undefined> {
+  if (kind === 'python') {
+    const out = await run([...argv, '-c', 'import platform;print(platform.python_version())']);
+    return /^\d+\.\d+/.test(out) ? out.split('\n')[0] : undefined;
+  }
+  if (kind === 'node') {
+    const out = await run([...argv, '-p', 'process.version']);
+    return out.startsWith('v') ? out : undefined;
+  }
+  if (kind === 'java') {
+    const out = await run([...argv, '-version']);
+    const m = /(?:version|openjdk version)\s+"?([^"\r\n]+)"?/.exec(out);
+    return m?.[1]?.trim() || (out ? 'unknown' : undefined);
+  }
+  return 'system';
+}
+
+export interface InterpreterCandidate {
+  path: string;
+  version: string;
+  /** 来源：nvm / uv / pyenv / conda / jvm / PATH 等，用于下拉里区分 */
+  source: string;
+  /** 是否为当前自动探测的默认环境 */
+  isDefault?: boolean;
+}
+
+const candidateCache = new Map<string, { at: number; list: InterpreterCandidate[] }>();
+
+function readDirs(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** 扫描本机常见安装目录，返回去重后的解释器候选（含 PATH 上的） */
+export async function listInterpreters(kind: RuntimeKind): Promise<InterpreterCandidate[]> {
+  const key = `${process.platform}:${kind}`;
+  const hit = candidateCache.get(key);
+  if (hit && Date.now() - hit.at < 30_000) return hit.list;
+
+  const home = os.homedir();
+  const isWin = process.platform === 'win32';
+  const bin = (root: string, name: string) => path.join(root, 'bin', isWin ? `${name}.exe` : name);
+  const raw: { path: string; source: string }[] = [];
+  const add = (p: string | undefined, source: string) => {
+    if (p) raw.push({ path: p, source });
+  };
+
+  if (kind === 'node') {
+    const nvm = path.join(home, '.nvm', 'versions', 'node');
+    for (const v of readDirs(nvm)) add(bin(path.join(nvm, v), 'node'), 'nvm');
+    const fnmRoots = [
+      path.join(home, 'Library', 'Application Support', 'fnm', 'node-versions'),
+      path.join(home, '.local', 'share', 'fnm', 'node-versions'),
+    ];
+    for (const root of fnmRoots) {
+      for (const v of readDirs(root)) add(bin(path.join(root, v, 'installation'), 'node'), 'fnm');
+    }
+    const nvmWin = process.env.APPDATA ? path.join(process.env.APPDATA, 'nvm') : '';
+    if (nvmWin) for (const v of readDirs(nvmWin)) add(path.join(nvmWin, v, 'node.exe'), 'nvm');
+    add(path.join(home, '.volta', 'bin', isWin ? 'node.exe' : 'node'), 'volta');
+    add(which('node'), 'PATH');
+  }
+
+  if (kind === 'python') {
+    const uv = path.join(home, '.local', 'share', 'uv', 'python');
+    for (const d of readDirs(uv)) add(bin(path.join(uv, d), 'python3'), 'uv');
+    const pyenv = path.join(home, '.pyenv', 'versions');
+    for (const d of readDirs(pyenv)) add(bin(path.join(pyenv, d), 'python3'), 'pyenv');
+    for (const c of ['miniconda3', 'anaconda3', 'miniforge3']) {
+      add(bin(path.join(home, c), 'python3'), 'conda');
+    }
+    add(which('python3'), 'PATH');
+    add(which('python'), 'PATH');
+    if (isWin) {
+      const py = which('py');
+      if (py) {
+        try {
+          const out = await run([py, '-3', '-c', 'import sys;print(sys.executable)']);
+          add(out.split('\n').map((l) => l.trim()).find(Boolean), 'py launcher');
+        } catch {
+          /* 忽略 */
+        }
+      }
+    }
+  }
+
+  if (kind === 'java') {
+    if (process.env.JAVA_HOME) add(bin(process.env.JAVA_HOME, 'java'), 'JAVA_HOME');
+    const jvmRoot = '/Library/Java/JavaVirtualMachines';
+    for (const d of readDirs(jvmRoot)) add(bin(path.join(jvmRoot, d, 'Contents', 'Home'), 'java'), 'jvm');
+    for (const d of readDirs('/usr/lib/jvm')) add(bin(path.join('/usr/lib/jvm', d), 'java'), 'jvm');
+    const sdkman = path.join(home, '.sdkman', 'candidates', 'java');
+    for (const d of readDirs(sdkman)) add(bin(path.join(sdkman, d), 'java'), 'sdkman');
+    if (isWin) {
+      const roots = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)']].filter(Boolean) as string[];
+      for (const root of roots) {
+        for (const vendor of readDirs(path.join(root, 'Java'))) {
+          add(bin(path.join(root, 'Java', vendor), 'java'), 'Program Files');
+        }
+        for (const vendor of readDirs(path.join(root, 'Eclipse Adoptium'))) {
+          add(bin(path.join(root, 'Eclipse Adoptium', vendor), 'java'), 'Adoptium');
+        }
+      }
+    }
+    add(which('java'), 'PATH');
+  }
+
+  // 去重 + 并发探测版本（限制数量，避免一次开太多进程）
+  const seen = new Set<string>();
+  const unique = raw.filter((c) => {
+    const real = (() => {
+      try { return fs.realpathSync(c.path); } catch { return path.resolve(c.path); }
+    })();
+    if (!fs.existsSync(real) || seen.has(real)) return false;
+    seen.add(real);
+    c.path = real;
+    return true;
+  }).slice(0, 12);
+
+  const checked = await Promise.all(
+    unique.map(async (c) => {
+      try {
+        const version = await probeVersion(kind, [c.path]);
+        return version ? { ...c, version } : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  const list = checked.filter((x): x is InterpreterCandidate => Boolean(x));
+
+  const realpath = (p: string) => {
+    try { return fs.realpathSync(p); } catch { return p; }
+  };
+  const fallback = (await detectInterpreter(kind))?.path;
+  let defaultPath = fallback;
+  if (!defaultPath && list.length) defaultPath = list[0].path;
+  const defaultReal = defaultPath ? realpath(defaultPath) : '';
+  const marked = list.map((c) => ({ ...c, isDefault: realpath(c.path) === defaultReal }));
+  if (defaultPath && !marked.some((c) => c.isDefault)) {
+    const version = await probeVersion(kind, [defaultPath]).catch(() => '');
+    if (version) marked.unshift({ path: defaultPath, version, source: '默认', isDefault: true });
+  }
+
+  candidateCache.set(key, { at: Date.now(), list: marked });
+  return marked;
+}
+
+/** 启动时检查解释器是否仍存在；不存在则给出明确错误 */
+export function assertInterpreterExists(p: string): void {
+  if (!p || !fs.existsSync(p)) {
+    throw new Error(`sys:interpreterMissing:{"p1":${JSON.stringify(p)}}`);
+  }
+}
+
+/** 供设置页展示：本机常见数据目录，用于路径输入的占位提示 */
+export function defaultDataDir(): string {
+  return path.join(os.homedir(), '.workbeach');
+}

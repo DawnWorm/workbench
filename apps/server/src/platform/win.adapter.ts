@@ -1,7 +1,8 @@
 import { execFile, exec } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { Step } from '@workbeach/shared';
-import type { PlatformAdapter, InstalledApp } from './adapter.js';
+import type { ResolvedRuntime, Step } from '@workbeach/shared';
+import { buildLanguageArgs, type PlatformAdapter, type InstalledApp } from './adapter.js';
+import { which } from '../services/runtime.detector.js';
 
 const execFileP = promisify(execFile);
 const execP = promisify(exec);
@@ -145,18 +146,21 @@ $out | Sort-Object name | ConvertTo-Json -Compress
     }
   }
 
-  buildSpawnArgs(step: Step): { cmd: string; args: string[] } {
+  buildSpawnArgs(step: Step, runtime?: ResolvedRuntime, programArgs: string[] = []): { cmd: string; args: string[] } {
+    const language = buildLanguageArgs(runtime, programArgs);
+    if (language) return language;
     const cmdText = step.command;
 
     if (step.type === 'script-file') {
       const lower = cmdText.toLowerCase();
       if (lower.endsWith('.ps1')) {
-        return { cmd: 'powershell', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cmdText] };
+        const ps = which('pwsh') ?? 'powershell';
+        return { cmd: ps, args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cmdText] };
       }
       if (lower.endsWith('.bat') || lower.endsWith('.cmd')) {
         return { cmd: 'cmd', args: ['/c', cmdText] };
       }
-      // .sh 等：若装了 Git Bash / WSL 的 bash 则由 bash 执行，否则退回 cmd（大概率失败，但行为可预期）
+      // .sh：必须有 bash（Git Bash / WSL）。缺失时由启动前预检给出明确错误，不在 UI 层静默改写。
       if (lower.endsWith('.sh')) {
         return { cmd: 'bash', args: [cmdText] };
       }
@@ -164,9 +168,13 @@ $out | Sort-Object name | ConvertTo-Json -Compress
       return { cmd: cmdText, args: [] };
     }
 
-    // 内联命令
+    // 内联命令：bash 语法在有 bash 时按 bash 执行，否则交给 cmd（预检已提前拦截）
     if (step.shell === 'powershell') {
-      return { cmd: 'powershell', args: ['-NoProfile', '-Command', cmdText] };
+      const ps = which('pwsh') ?? 'powershell';
+      return { cmd: ps, args: ['-NoProfile', '-Command', cmdText] };
+    }
+    if (step.shell === 'bash' || step.shell === 'zsh' || step.shell === 'sh') {
+      if (which('bash')) return { cmd: 'bash', args: ['-c', cmdText] };
     }
     return { cmd: 'cmd', args: ['/c', cmdText] };
   }

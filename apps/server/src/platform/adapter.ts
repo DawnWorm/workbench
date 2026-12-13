@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
-import type { Step } from '@workbeach/shared';
+import path from 'node:path';
+import type { ResolvedRuntime, Step } from '@workbeach/shared';
 
 /**
  * 平台适配接口：所有「调用操作系统」的动作收敛于此，三平台各一实现。
@@ -29,8 +30,8 @@ export interface PlatformAdapter {
   /** 检测系统应用是否正在运行（用于绿点状态与防重复打开） */
   isAppRunning(appId: string): Promise<boolean>;
 
-  /** 根据 Step 的 shell 与 display 生成启动命令与参数 */
-  buildSpawnArgs(step: Step): { cmd: string; args: string[] };
+  /** 根据 Step 与解析后的运行时生成启动命令与参数 */
+  buildSpawnArgs(step: Step, runtime?: ResolvedRuntime, programArgs?: string[]): { cmd: string; args: string[] };
 }
 
 /** 系统已安装应用条目 */
@@ -46,4 +47,45 @@ export interface InstalledApp {
 /** 生成后台/前台终端启动包装（macOS 用 open -a 或直接 spawn） */
 export function shellFor(step: Step): string {
   return step.shell || 'bash';
+}
+
+/**
+ * 非 shell 运行时的四段式拼装：解释器 / VM 参数 / 入口 / 程序参数。
+ * 顺序敏感：Java 的 VM 参数必须在入口之前，程序参数必须在入口之后。
+ * shell 运行时返回 null，由各平台保留原有逻辑。
+ */
+export function buildLanguageArgs(
+  runtime: ResolvedRuntime | undefined,
+  programArgs: string[],
+): { cmd: string; args: string[] } | null {
+  if (!runtime || runtime.kind === 'shell') return null;
+  const r = runtime;
+  if (r.kind === 'java') {
+    const prefix = [...r.vmArgs];
+    if (r.modulePath.length) prefix.push('-p', r.modulePath.join(path.delimiter));
+    if (r.classpath.length) prefix.push('-cp', r.classpath.join(path.delimiter));
+    let entryArgs: string[];
+    switch (r.entryKind) {
+      case 'jar':
+        entryArgs = ['-jar', r.entry];
+        break;
+      case 'module':
+        entryArgs = ['-m', r.entry];
+        break;
+      case 'class':
+        entryArgs = [r.entry];
+        break;
+      case 'source':
+      default:
+        entryArgs = [r.entry];
+        break;
+    }
+    return { cmd: r.interpreter, args: [...prefix, ...entryArgs, ...programArgs] };
+  }
+  const vmArgs = [...r.vmArgs];
+  // TypeScript 入口：Node 22.6+ 内置类型剥离，无需额外依赖
+  if (r.kind === 'node' && /\.[cm]?ts$/.test(r.entry) && !vmArgs.includes('--experimental-strip-types')) {
+    vmArgs.unshift('--experimental-strip-types');
+  }
+  return { cmd: r.interpreter, args: [...vmArgs, r.entry, ...programArgs] };
 }

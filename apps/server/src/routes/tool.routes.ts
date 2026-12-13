@@ -1,7 +1,11 @@
 import type { FastifyInstance } from 'fastify';
+import type { RuntimeKind } from '@workbeach/shared';
 import type { ToolService } from '../services/tool.service.js';
 import type { ToolExecutor } from '../services/tool.executor.js';
-import type { ToolInput } from '../services/tool.service.js';
+import type { RuntimeSyncSelections, ToolInput } from '../services/tool.service.js';
+import { detectInterpreter, listInterpreters } from '../services/runtime.detector.js';
+import { inspectParams } from '../services/param.inspector.js';
+import { probeHelp } from '../services/param.help.js';
 
 /** 工具路由 */
 export function registerToolRoutes(
@@ -28,10 +32,74 @@ export function registerToolRoutes(
     return reply.status(204).send();
   });
 
-  // 点击执行
-  app.post<{ Params: { id: string } }>('/api/tools/:id/execute', async (req) => {
+  // 点击执行（body 携带用户输入的参数值，服务端二次校验）
+  app.post<{
+    Params: { id: string };
+    Body?: { args?: Record<string, unknown> };
+  }>('/api/tools/:id/execute', async (req) => {
     const tool = toolService.get(req.params.id);
-    return toolExecutor.execute(tool);
+    return toolExecutor.execute(tool, { args: req.body?.args });
+  });
+
+  // 运行时预览：当前生效值 vs 按系统默认重新解析的值
+  app.post<{ Params: { id: string } }>('/api/tools/:id/runtime/preview', async (req) => {
+    return toolService.runtimePreview(req.params.id);
+  });
+
+  // 逐项差异（供同步弹窗）
+  app.post<{ Params: { id: string } }>('/api/tools/:id/runtime/diff', async (req) => {
+    return { items: await toolService.runtimeDiff(req.params.id) };
+  });
+
+  // 应用所选差异，保持锁定
+  app.post<{
+    Params: { id: string };
+    Body: { selections: RuntimeSyncSelections };
+  }>('/api/tools/:id/runtime/sync', async (req) => {
+    return toolService.runtimeSync(req.params.id, req.body?.selections ?? {});
+  });
+
+  // 只读识别脚本参数声明，绝不执行脚本。限定脚本扩展名，避免被当作任意文件读取器。
+  app.post<{ Body: { path?: string } }>('/api/tools/inspect-params', async (req) => {
+    const p = req.body?.path?.trim();
+    if (!p) return { params: [], source: 'none' as const };
+    const ext = p.split('.').pop()?.toLowerCase() ?? '';
+    if (!['sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1', 'py', 'js', 'mjs', 'cjs', 'ts', 'java'].includes(ext)) {
+      return { params: [], source: 'none' as const };
+    }
+    return inspectParams(p);
+  });
+
+  // 本机可用的多个环境（供工具步骤选择某个版本；默认项保持自动探测）
+  app.post<{ Body: { kind?: RuntimeKind } }>('/api/runtime/candidates', async (req) => {
+    const kind = req.body?.kind;
+    if (!kind || !['python', 'node', 'java'].includes(kind)) return { candidates: [] };
+    return { candidates: await listInterpreters(kind) };
+  });
+
+  // 显式触发的 --help 沙箱探测（3s 超时 + 临时目录 + 最小环境）
+  app.post<{
+    Body: {
+      kind?: RuntimeKind;
+      interpreter?: string;
+      entry?: string;
+      entryKind?: string;
+    };
+  }>('/api/runtime/help-probe', async (req) => {
+    const { kind = 'shell', interpreter, entry, entryKind } = req.body ?? {};
+    if (!interpreter || !entry) return { output: '', params: [] };
+    return probeHelp({ kind, interpreter, entry, entryKind });
+  });
+
+  // 探测解释器（设置页与工具表单共用）
+  app.post<{
+    Body: { kind: RuntimeKind; preferred?: string; scriptPath?: string; desiredVersion?: string };
+  }>('/api/runtime/detect', async (req) => {
+    const { kind, preferred, scriptPath, desiredVersion } = req.body ?? {};
+    if (!['shell', 'python', 'node', 'java'].includes(kind)) {
+      return { detected: undefined };
+    }
+    return { detected: await detectInterpreter(kind, { preferred, scriptPath, desiredVersion }) };
   });
 
   // 设置打开方式（文件无默认打开方式时）

@@ -6,11 +6,115 @@ export type StepType = 'script-file' | 'inline';
 /** 脚本解释器 */
 export type ShellType = 'bash' | 'zsh' | 'sh' | 'cmd' | 'powershell';
 
+/** 运行时语言种类；shell 为缺省值，保持旧数据兼容 */
+export type RuntimeKind = 'shell' | 'python' | 'node' | 'java';
+
+/** Java 入口形态 */
+export type JavaEntryKind = 'source' | 'jar' | 'class' | 'module';
+
+/**
+ * 运行时配置。
+ * 解释器路径在配置时探测并落库（不用裸命令，避免 nvm / uv 版本漂移）。
+ */
+export interface Runtime {
+  kind: RuntimeKind;
+  /** 解释器绝对路径；留空表示自动探测 */
+  interpreter?: string;
+  /** 探测到的版本，仅展示与变更检测用 */
+  version?: string;
+  /** 入口：python/node 为脚本路径；java 为源文件 / jar / 主类 / 模块名 */
+  entry?: string;
+  /** java 入口形态 */
+  entryKind?: JavaEntryKind;
+  /** VM 参数：java -Xmx/-D、node --max-old-space-size、python -X */
+  vmArgs?: string[];
+  /** java -cp */
+  classpath?: string[];
+  /** java -p（模块化） */
+  modulePath?: string[];
+  /** 额外环境变量；由 resolveRuntime 分层合并 */
+  env?: Record<string, string>;
+}
+
+/** 解析后的完整运行时（参数注入前的最终形态） */
+export interface ResolvedRuntime {
+  kind: RuntimeKind;
+  interpreter: string;
+  vmArgs: string[];
+  classpath: string[];
+  modulePath: string[];
+  entry: string;
+  entryKind?: JavaEntryKind;
+  env: Record<string, string>;
+  /** 探测到的版本，仅展示用 */
+  version?: string;
+}
+
+/** 参数传递给脚本的方式 */
+export type ParamInject = 'env' | 'positional' | 'flag' | 'template';
+
+/** 参数来源：自动识别 / 手工添加 */
+export type ParamOrigin = 'auto' | 'manual';
+
+/** 工具/步骤参数定义 */
+export interface ToolParam {
+  /** 变量名，脚本里引用的名字 */
+  name: string;
+  /** 表单显示名 */
+  label?: string;
+  description?: string;
+  type: 'string' | 'number' | 'boolean' | 'enum' | 'path' | 'secret';
+  required: boolean;
+  /** user = 启动时弹窗询问；fixed = 配置期写死，不问用户 */
+  mode: 'user' | 'fixed';
+  /** 启动弹窗的预填值 */
+  default?: string;
+  /** mode=fixed 时的固定值 */
+  value?: string;
+  /** type=enum 的候选项 */
+  options?: string[];
+  inject?: ParamInject;
+  pattern?: string;
+  min?: number;
+  max?: number;
+  origin?: ParamOrigin;
+}
+
+/**
+ * 工具级运行环境覆盖。
+ * locked=true 时 resolved 是完整快照，解析链不再读取系统默认。
+ */
+export interface ToolRuntimeOverride {
+  locked: boolean;
+  lockedAt: number;
+  resolved: ResolvedRuntime;
+  /** 锁定时所依据的系统版本，仅用于提示差异，不参与解析 */
+  basedOn?: { settingsVersion: number; detectedAt: number };
+}
+
 /** 终端展示方式 */
 export type DisplayType = 'background' | 'foreground';
 
 /** 步骤失败策略 */
 export type OnFailType = 'abort' | 'continue';
+
+/** 平台变体的键：Windows / POSIX（macOS + Linux） */
+export type PlatformKey = 'win' | 'posix';
+
+/** 步骤的平台变体：只覆盖需要随平台不同的字段 */
+export interface StepVariant {
+  command?: string;
+  shell?: ShellType;
+  /** 语言模式的程序入口（.py/.js/.java/.class/.jar/module） */
+  entry?: string;
+  entryKind?: JavaEntryKind;
+  type?: StepType;
+  cwd?: string;
+  timeout?: number;
+  display?: DisplayType;
+  onFail?: OnFailType;
+  runtime?: Runtime;
+}
 
 /** 流水线步骤 */
 export interface Step {
@@ -20,8 +124,12 @@ export interface Step {
   type: StepType;
   /** 脚本路径（script-file）或内联命令（inline） */
   command: string;
-  /** 解释器 */
+  /** 解释器（shell 类脚本使用） */
   shell: ShellType;
+  /** 运行时配置（python/node/java）；缺省视为 shell，兼容旧数据 */
+  runtime?: Runtime;
+  /** 平台变体；执行时按当前平台覆盖上面的字段 */
+  variants?: Partial<Record<PlatformKey, StepVariant>>;
   /** 工作目录（可选） */
   cwd?: string;
   /** 超时秒数 */
@@ -95,6 +203,10 @@ export interface Tool {
     start: Pipeline;
     stop: Pipeline;
     healthChecks: HealthCheck[];
+    /** 启动弹窗收集的参数定义 */
+    params?: ToolParam[];
+    /** 保存时记录的脚本指纹，用于检测脚本已变更 */
+    scriptFingerprint?: { path: string; mtimeMs: number; size: number; at: number };
   };
   file?: {
     path: string;
@@ -115,6 +227,10 @@ export interface Tool {
   favorite?: boolean;
   /** 分类名；空表示未分类 */
   category?: string;
+  /** 工具级运行环境覆盖；存在且 locked 时冻结为快照 */
+  runtimeOverride?: ToolRuntimeOverride;
+  /** 服务端计算的运行时状态提示（不落库） */
+  runtimeStatus?: { scriptChanged: boolean; settingsChanged: boolean };
   /** 排序权重（小的在前；同分组内生效） */
   sortOrder?: number;
   createdAt: number;
@@ -142,10 +258,30 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 /** 导航位置 */
 export type NavPosition = 'left' | 'top';
 
+/** 各语言默认运行环境（系统级） */
+export interface RuntimeSettings {
+  /** 各语言默认解释器；留空 = 自动探测 */
+  interpreters?: Partial<Record<RuntimeKind, string>>;
+  /** 各语言默认 VM 参数 */
+  vmArgs?: Partial<Record<RuntimeKind, string[]>>;
+  /** 各语言默认环境变量 */
+  env?: Partial<Record<RuntimeKind, Record<string, string>>>;
+  /** 所有语言都追加的通用环境变量 */
+  commonEnv?: Record<string, string>;
+  /** 解释器探测结果缓存（只读展示） */
+  detected?: Partial<Record<RuntimeKind, { path: string; version: string; checkedAt: number }>>;
+  /** 期望使用的本机已安装版本（node/python），留空则自动选择 */
+  versions?: Partial<Record<'node' | 'python', string>>;
+}
+
 /** 设置 */
 export interface Settings {
   theme: ThemeMode;
   navPosition: NavPosition;
+  /** 系统级运行环境默认；从未个性化的工具跟随它 */
+  runtime?: RuntimeSettings;
+  /** 每次 runtime 配置变更自增，供快照提示差异 */
+  settingsVersion?: number;
   /** 模块分类显示顺序（分类名数组；未分类用空串 '' 表示） */
   moduleCategoryOrder?: string[];
   /** 工具分类显示顺序 */

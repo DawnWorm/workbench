@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Tool, ToolType, Step } from '@workbeach/shared';
+import type { Settings, Tool, ToolParam, ToolType, Step } from '@workbeach/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
 import { useToolRunning } from '../api/useToolRunning';
@@ -7,6 +7,10 @@ import { PathPickerInput } from '../components/PathPickerInput';
 import { PipelineEditor } from '../components/PipelineEditor';
 import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
+import { ParamEditor } from '../components/runtime/ParamEditor';
+import { ParamPromptModal } from '../components/runtime/ParamPromptModal';
+import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
+import { RuntimePreview } from '../components/runtime/RuntimePreview';
 import { AppPicker } from '../components/AppPicker';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { useDragReorder } from '../components/useDragReorder';
@@ -33,6 +37,7 @@ import {
   IconTag,
   IconSort,
   IconGrip,
+  IconLock,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -72,12 +77,15 @@ export function ToolsPage() {
   // ---- 拖拽排序（共享 hook）----
   const [sortMode, setSortMode] = useState(false);
   const [categoryOrder, setCategoryOrder] = useState<string[]>([]);
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  const [syncFor, setSyncFor] = useState<Tool | null>(null);
 
   useEffect(() => {
     void (async () => {
       try {
-        const st = await api.get<{ toolCategoryOrder?: string[] }>('/api/settings');
+        const st = await api.get<Settings>('/api/settings');
         setCategoryOrder(st.toolCategoryOrder ?? []);
+        setSettingsVersion(st.settingsVersion ?? 0);
       } catch {
         /* 忽略 */
       }
@@ -104,7 +112,9 @@ export function ToolsPage() {
   const openSearch = () => { setSearchOpen(true); setTimeout(() => searchRef.current?.focus(), 0); };
   const closeSearch = () => { clear(); setSearchOpen(false); };
 
-  const handleExecute = async (t: Tool) => {
+  const [promptFor, setPromptFor] = useState<Tool | null>(null);
+
+  const doExecute = async (t: Tool, args?: Record<string, string>) => {
     // app 类型已在运行时不重复打开
     if (t.type === 'app' && runningMap[t.id]) return;
     try {
@@ -113,7 +123,7 @@ export function ToolsPage() {
         message: string;
         needsOpenWith?: boolean;
         openWithOptions?: { label: string; command: string }[];
-      }>(`/api/tools/${t.id}/execute`);
+      }>(`/api/tools/${t.id}/execute`, args ? { args } : undefined);
       if (res.needsOpenWith && res.openWithOptions) {
         setOpenWithFor({ id: t.id, options: res.openWithOptions });
       }
@@ -125,6 +135,15 @@ export function ToolsPage() {
     } catch (e) {
       alert(tr('common.execFailed', { message: (e as Error).message }));
     }
+  };
+
+  const handleExecute = (t: Tool) => {
+    const ask = (t.command?.params ?? []).filter((p) => p.mode === 'user');
+    if (t.type === 'command' && ask.length) {
+      setPromptFor(t);
+      return;
+    }
+    void doExecute(t);
   };
 
   /** 快捷切换置顶：已置顶则取消，否则置顶 */
@@ -169,6 +188,26 @@ export function ToolsPage() {
     return <Icon size={20} />;
   };
   const displayName = (t: Tool) => t.app?.displayName ?? t.name;
+
+  /** 已个性化工具显示锁标；全局版本比锁定时更新时提示可查看差异 */
+  const runtimeBadge = (t: Tool) => {
+    const ov = t.runtimeOverride;
+    if (!ov?.locked) return null;
+    const stale = Boolean(t.runtimeStatus?.settingsChanged) || (ov.basedOn?.settingsVersion ?? 0) < settingsVersion;
+    const scriptChanged = Boolean(t.runtimeStatus?.scriptChanged);
+    const date = new Date(ov.lockedAt).toLocaleDateString();
+    const title = `${tr('tools.lockDate', { date })}${scriptChanged ? ` · ${tr('tools.scriptChanged')}` : ''}`;
+    return (
+      <button
+        className={`flag flag-lock ${stale || scriptChanged ? 'stale' : ''}`}
+        title={title}
+        onClick={(e) => { e.stopPropagation(); setSyncFor(t); }}
+      >
+        <IconLock size={11} />
+        {scriptChanged ? tr('tools.scriptChanged') : stale ? tr('tools.settingsChanged') : tr('tools.lockBadge')}
+      </button>
+    );
+  };
 
   const favorites = sortByPinned(tools.filter((t) => t.favorite));
 
@@ -237,6 +276,7 @@ export function ToolsPage() {
               </span>
             )}
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
+            {runtimeBadge(t)}
             {t.favorite && <span className="flag flag-fav" title={tr('common.favorite')}><IconStar size={12} />{tr('common.favorite')}</span>}
           </span>
           <div className="card-actions" onClick={(e) => e.stopPropagation()}>
@@ -284,6 +324,7 @@ export function ToolsPage() {
               </span>
             )}
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
+            {runtimeBadge(t)}
             {t.favorite && <IconStar size={13} className="inline-star" />}
           </div>
           <div className="list-desc">{t.description || tr('common.noDescription')}</div>
@@ -451,6 +492,37 @@ export function ToolsPage() {
         />
       )}
 
+      {promptFor && (
+        <ParamPromptModal
+          toolName={promptFor.name}
+          params={(promptFor.command?.params ?? []).filter((p) => p.mode === 'user')}
+          initial={(() => {
+            try {
+              return JSON.parse(localStorage.getItem(`wb:tool-params:${promptFor.id}`) ?? '{}') as Record<string, string>;
+            } catch {
+              return {};
+            }
+          })()}
+          onSubmit={(values, remember) => {
+            if (remember) {
+              localStorage.setItem(`wb:tool-params:${promptFor.id}`, JSON.stringify(values));
+            }
+            const target = promptFor;
+            setPromptFor(null);
+            void doExecute(target, values);
+          }}
+          onClose={() => setPromptFor(null)}
+        />
+      )}
+
+      {syncFor && (
+        <RuntimeSyncModal
+          tool={syncFor}
+          onClose={() => setSyncFor(null)}
+          onSynced={() => void load()}
+        />
+      )}
+
       {openWithFor && (
         <OpenWithModal
           options={openWithFor.options}
@@ -492,6 +564,8 @@ function ToolForm({
   const [filePath, setFilePath] = useState(initial?.file?.path ?? '');
   const [appId, setAppId] = useState(initial?.app?.appId ?? '');
   const [displayName, setDisplayName] = useState(initial?.app?.displayName ?? '');
+  const [params, setParams] = useState<ToolParam[]>(() => initial?.command?.params ?? []);
+  const [locked, setLocked] = useState(Boolean(initial?.runtimeOverride?.locked));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -538,11 +612,14 @@ function ToolForm({
       category: category.trim() || undefined,
     };
     if (type === 'command') {
+      const steps = startSteps.filter((s) => s.command.trim());
       payload.command = {
-        start: { steps: startSteps.filter((s) => s.command.trim()) },
+        start: { steps },
         stop: initial?.command?.stop ?? { steps: [] },
         healthChecks: initial?.command?.healthChecks ?? [],
       };
+      payload.params = params;
+      payload.runtimeOverride = locked ? { locked: true } : null;
     } else if (type === 'file') {
       if (!filePath.trim()) { setError(t('tools.pathRequired')); return; }
       payload.file = { path: filePath };
@@ -613,14 +690,44 @@ function ToolForm({
           </div>
 
           {type === 'command' && (
-            <PipelineEditor
-              title={t('modules.startPipeline')}
-              hint={t('tools.startPipelineHint')}
-              steps={startSteps}
-              onChange={updateStep}
-              onRemove={removeStep}
-              onAdd={() => setStartSteps((st) => [...st, { ...EMPTY_STEP }])}
-            />
+            <>
+              <PipelineEditor
+                title={t('modules.startPipeline')}
+                hint={t('tools.startPipelineHint')}
+                steps={startSteps}
+                onChange={updateStep}
+                onRemove={removeStep}
+                onAdd={() => setStartSteps((st) => [...st, { ...EMPTY_STEP }])}
+              />
+              <details className="form-section advanced-settings">
+                <summary className="advanced-summary">
+                  <span className="form-section-title">{t('tools.advancedTitle')}</span>
+                  <span className="advanced-tags">
+                    {locked && <span className="flag flag-lock">{t('tools.lockBadge')}</span>}
+                    {params.length > 0 && (
+                      <span className="flag">{t('tools.paramCount', { count: params.length })}</span>
+                    )}
+                  </span>
+                </summary>
+                <div className="field-hint">{t('tools.advancedHint')}</div>
+                <div className="toggle-grid">
+                  <ToggleRow
+                    icon="pin"
+                    title={t('tools.lockTitle')}
+                    desc={t('tools.lockDesc')}
+                    checked={locked}
+                    onChange={setLocked}
+                  />
+                </div>
+                {initial && <RuntimePreview toolId={initial.id} />}
+                <ParamEditor
+                  params={params}
+                  onChange={setParams}
+                  scriptPath={startSteps[0]?.type === 'script-file' ? startSteps[0].command : undefined}
+                  runtime={startSteps[0]?.runtime}
+                />
+              </details>
+            </>
           )}
 
           {type === 'file' && (

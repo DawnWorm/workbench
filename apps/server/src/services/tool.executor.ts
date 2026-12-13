@@ -1,7 +1,15 @@
-import type { Tool } from '@workbeach/shared';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Pipeline, Tool } from '@workbeach/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
-import { PipelineRunner } from '../engine/pipeline.runner.js';
+import { PipelineRunner, type StepResult } from '../engine/pipeline.runner.js';
 import { RuntimeError } from '../errors.js';
+import type { SettingsService } from './settings.service.js';
+import { resolveForTool } from './runtime.resolver.js';
+import { validateParamValues } from './param.validator.js';
+import { applyPipelineVariants } from '../engine/step.variant.js';
+import { preflightSteps } from './shell.preflight.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -12,18 +20,33 @@ export interface OpenResult {
   openWithOptions?: { label: string; command: string }[];
 }
 
+/** 启动参数：key 为参数名，值由服务端二次校验 */
+export interface ExecuteInput {
+  args?: Record<string, unknown>;
+}
+
+/** 模板替换时按 shell 类型转义，避免 inline 命令被注入 */
+function quoteShell(value: string, shell: string): string {
+  if (shell === 'powershell') return `'${value.replace(/'/g, "''")}'`;
+  if (shell === 'cmd') return `"${value.replace(/"/g, '""')}"`;
+  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
+}
+
 /** 工具执行服务：三类工具的「点击即用」行为 */
 export class ToolExecutor {
   private readonly runner: PipelineRunner;
 
-  constructor(private readonly adapter: PlatformAdapter) {
+  constructor(
+    private readonly adapter: PlatformAdapter,
+    private readonly settings: SettingsService,
+  ) {
     this.runner = new PipelineRunner(adapter);
   }
 
-  async execute(tool: Tool): Promise<OpenResult> {
+  async execute(tool: Tool, input: ExecuteInput = {}): Promise<OpenResult> {
     switch (tool.type) {
       case 'command':
-        return this.executeCommand(tool);
+        return this.executeCommand(tool, input.args);
       case 'file':
         return this.executeFile(tool);
       case 'app':
@@ -33,9 +56,80 @@ export class ToolExecutor {
     }
   }
 
-  private async executeCommand(tool: Tool): Promise<OpenResult> {
+  private async executeCommand(tool: Tool, inputArgs?: Record<string, unknown>): Promise<OpenResult> {
     if (!tool.command) throw new RuntimeError('命令工具缺少配置');
-    const results = await this.runner.run(tool.command.start);
+    const original = tool.command.start;
+    // 平台变体先套用：命令、解释器、类型都可能随平台不同
+    const effective = applyPipelineVariants(original);
+    const steps = effective.steps ?? [];
+    const first = steps[0];
+    if (!first) throw new RuntimeError('命令工具缺少启动步骤');
+
+    // 预检：缺 bash / PowerShell / Windows 时给明确错误，不让 spawn 抛 ENOENT
+    const blocked = preflightSteps(steps);
+    if (blocked) return { ok: false, message: blocked };
+
+    // locked 工具的解析完全不读全局设置（隔离硬约束）
+    const runtime = await resolveForTool(tool, first, this.settings.get(), {
+      WB_TOOL_NAME: tool.name,
+      WB_TOOL_CWD: first.cwd ?? process.cwd(),
+    });
+    const values = validateParamValues(tool.command.params, inputArgs);
+
+    const env: Record<string, string> = { ...runtime.env };
+    const programArgs: string[] = [];
+    let pipeline: Pipeline = effective;
+
+    for (const p of tool.command.params ?? []) {
+      const value = values[p.name] ?? '';
+      if (!value && !p.required) continue;
+      const inject = p.inject ?? (first.type === 'script-file' ? 'positional' : 'env');
+      if (inject === 'env') {
+        env[`WB_ARG_${p.name}`] = value;
+      } else if (inject === 'flag') {
+        programArgs.push(`--${p.name}=${value}`);
+      } else if (inject === 'positional') {
+        programArgs.push(value);
+      } else if (inject === 'template') {
+        const copy = steps.map((s) => ({ ...s }));
+        copy[0].command = copy[0].command
+          .replaceAll(`{{${p.name}}}`, quoteShell(value, copy[0].shell))
+          .replaceAll(`\${${p.name}}`, quoteShell(value, copy[0].shell));
+        pipeline = { steps: copy };
+      }
+    }
+
+    // Java 参数含空格或引号时改用 @argfile，避免 Windows/终端的 quoting 灾难
+    let finalArgs = programArgs;
+    let argDir: string | undefined;
+    if (runtime.kind === 'java' && programArgs.length) {
+      const needsArgfile =
+        process.platform === 'win32' || programArgs.some((a) => /[\s"'\\]/.test(a));
+      if (needsArgfile) {
+        argDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-argfile-'));
+        const file = path.join(argDir, 'args.txt');
+        const escaped = programArgs.map((a) => `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+        fs.writeFileSync(file, `${escaped.join('\n')}\n`, 'utf8');
+        finalArgs = [`@${file}`];
+      }
+    }
+
+    let results: StepResult[];
+    try {
+      results = await this.runner.run(pipeline, {
+        // 首步用锁定快照 / 工具自定义；后续步骤各自解析
+        runtime,
+        settings: this.settings.get(),
+        vars: { WB_TOOL_NAME: tool.name },
+        programArgs: finalArgs,
+        env,
+        logPrefix: tool.id,
+      });
+    } finally {
+      if (argDir) {
+        try { fs.rmSync(argDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+      }
+    }
     const failed = results.find((r) => !r.ok);
     if (failed) {
       return { ok: false, message: failed.error ?? 'sys:startFailed' };

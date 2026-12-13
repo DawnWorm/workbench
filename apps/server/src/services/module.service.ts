@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid';
 import type { Module, Pipeline, HealthCheck } from '@workbeach/shared';
 import { Store } from '../store/store.js';
 import { NotFoundError, ValidationError } from '../errors.js';
+import { normalizePipeline } from '../engine/step.normalize.js';
 
 export interface ModuleInput {
   name: string;
@@ -41,8 +42,8 @@ export class ModuleService {
       name: input.name.trim(),
       description: input.description ?? '',
       aliases: input.aliases ?? [],
-      start: input.start ?? { steps: [] },
-      stop: input.stop ?? { steps: [] },
+      start: normalizePipeline(input.start ?? { steps: [] })!,
+      stop: normalizePipeline(input.stop ?? { steps: [] })!,
       healthChecks: input.healthChecks ?? [],
       openUrl: input.openUrl,
       pinned: input.pinned ?? false,
@@ -71,8 +72,8 @@ export class ModuleService {
       ...(input.name !== undefined ? { name: input.name.trim() } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
       ...(input.aliases !== undefined ? { aliases: input.aliases } : {}),
-      ...(input.start !== undefined ? { start: input.start } : {}),
-      ...(input.stop !== undefined ? { stop: input.stop } : {}),
+      ...(input.start !== undefined ? { start: normalizePipeline(input.start)! } : {}),
+      ...(input.stop !== undefined ? { stop: normalizePipeline(input.stop)! } : {}),
       ...(input.healthChecks !== undefined ? { healthChecks: input.healthChecks } : {}),
       ...(input.openUrl !== undefined ? { openUrl: input.openUrl } : {}),
       ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),

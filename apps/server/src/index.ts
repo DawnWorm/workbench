@@ -49,10 +49,14 @@ async function main(): Promise<void> {
   const store = new Store(config.dataDir);
   const platform = createPlatformAdapter();
   const moduleService = new ModuleService(store);
-  const toolService = new ToolService(store);
-  const toolExecutor = new ToolExecutor(platform);
   const settingsService = new SettingsService(store);
-  const processManager = new ProcessManager(platform, path.join(config.dataDir, 'logs'));
+  const toolService = new ToolService(store, settingsService);
+  const toolExecutor = new ToolExecutor(platform, settingsService);
+  const processManager = new ProcessManager(
+    platform,
+    path.join(config.dataDir, 'logs'),
+    settingsService,
+  );
   const searchProvider = new LocalSearchProvider();
 
   // 智能体：探测 → 选项 → 会话

@@ -1,8 +1,11 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Pipeline, Step } from '@workbeach/shared';
+import type { Pipeline, ResolvedRuntime, Settings, Step } from '@workbeach/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
+import { applyStepVariant } from './step.variant.js';
+import { resolveRuntime } from '../services/runtime.resolver.js';
+import { preflightSteps } from '../services/shell.preflight.js';
 
 /** 步骤执行回调，用于驱动前端进度 */
 export interface StepObserver {
@@ -37,14 +40,64 @@ export class PipelineRunner {
 
   async run(
     pipeline: Pipeline,
-    opts: { cwd?: string; observer?: StepObserver; logPrefix?: string } = {},
+    opts: {
+      cwd?: string;
+      observer?: StepObserver;
+      logPrefix?: string;
+      /** 首步已解析的运行时（工具锁定快照 / 工具自定义）；其余步骤按各自配置解析 */
+      runtime?: ResolvedRuntime;
+      /** 系统设置：提供后每个步骤按自己的 runtime 解析；模块启动必须传 */
+      settings?: Settings;
+      /** 插值上下文 */
+      vars?: Record<string, string>;
+      /** 程序参数只注入第一个步骤，避免重复传参 */
+      programArgs?: string[];
+      /** 合并进子进程的环境变量（调用方需包含 process.env） */
+      env?: Record<string, string>;
+    } = {},
   ): Promise<StepResult[]> {
     const results: StepResult[] = [];
     const steps = pipeline.steps ?? [];
     for (let i = 0; i < steps.length; i++) {
-      const step = steps[i];
+      const step = applyStepVariant(steps[i]);
       opts.observer?.onStepStart?.(step, i, steps.length);
-      const result = await this.runStep(step, opts.cwd ?? step.cwd, opts.observer, opts.logPrefix);
+
+      const fail = (error: string) => {
+        results.push({ step, ok: false, output: '', error });
+        opts.observer?.onStepEnd?.(step, i, steps.length, false, '');
+        return error;
+      };
+
+      // 预检：缺 bash / PowerShell / Windows 时给明确错误，不让 spawn 抛 ENOENT
+      const blocked = preflightSteps([step]);
+      if (blocked) {
+        fail(blocked);
+        break;
+      }
+
+      let runtime: ResolvedRuntime | undefined;
+      if (i === 0 && opts.runtime) {
+        runtime = opts.runtime;
+      } else if (opts.settings) {
+        try {
+          runtime = await resolveRuntime({ settings: opts.settings, step, vars: opts.vars });
+        } catch (err) {
+          fail((err as Error).message);
+          break;
+        }
+      }
+
+      // 每一步的环境变量：步骤运行时 env 优先，调用方（参数注入）再覆盖
+      const env = { ...(runtime?.env ?? {}), ...(opts.env ?? {}) };
+      const result = await this.runStep(
+        step,
+        opts.cwd ?? step.cwd,
+        opts.observer,
+        opts.logPrefix,
+        runtime,
+        i === 0 ? (opts.programArgs ?? []) : [],
+        env,
+      );
       results.push(result);
       opts.observer?.onStepEnd?.(step, i, steps.length, result.ok, result.output);
       if (!result.ok && step.onFail === 'abort') {
@@ -59,9 +112,12 @@ export class PipelineRunner {
     cwd: string | undefined,
     observer?: StepObserver,
     logPrefix?: string,
+    runtime?: ResolvedRuntime,
+    programArgs: string[] = [],
+    env?: Record<string, string>,
   ): Promise<StepResult> {
     return new Promise((resolve) => {
-      const { cmd, args } = this.adapter.buildSpawnArgs(step);
+      const { cmd, args } = this.adapter.buildSpawnArgs(step, runtime, programArgs);
       const fullCommand = [cmd, ...args].join(' ');
 
       // 准备日志文件
@@ -87,6 +143,8 @@ export class PipelineRunner {
           detached: !isWin,
           windowsHide: isWin,
           stdio: ['ignore', 'pipe', 'pipe'],
+          // 关键：必须带上 process.env，否则子进程会丢掉 PATH
+          env: env ? { ...process.env, ...env } : process.env,
         });
       } catch (err) {
         spawnError = err as Error;

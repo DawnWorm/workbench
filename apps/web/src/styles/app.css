@@ -3669,3 +3669,630 @@ details.agent-block.is-open > summary.agent-block-head::after {
     max-width: 180px;
   }
 }
+
+/* ============ 运行时环境与启动参数 ============ */
+.env-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.env-row input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.env-row input:focus {
+  border-color: var(--primary);
+}
+
+.runtime-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.param-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.param-card .form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.param-required-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.param-required-row input[type='checkbox'],
+.remember-row input[type='checkbox'] {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.required-star {
+  color: var(--danger);
+}
+
+.remember-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.runtime-lang-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.callout.info {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .param-card .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .env-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+}
+
+.flag-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.flag-lock.stale {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.diff-head,
+.diff-row {
+  display: grid;
+  grid-template-columns: 20px minmax(90px, 0.7fr) minmax(0, 1.4fr) minmax(0, 1.4fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-strong);
+  font-size: 12px;
+}
+
+.diff-head {
+  color: var(--text-tertiary);
+}
+
+.diff-key {
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.diff-value {
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.diff-row input[type='checkbox'] {
+  width: auto;
+}
+
+.runtime-preview {
+  margin-top: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+.runtime-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.preview-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.preview-key {
+  color: var(--text-tertiary);
+}
+
+.preview-value {
+  color: var(--text-secondary);
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+.advanced-settings > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.advanced-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-settings > summary::after {
+  content: '▾';
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.advanced-settings[open] > summary::after {
+  content: '▴';
+}
+
+.advanced-tags {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* 运行环境：每一项独立折叠 */
+.runtime-field {
+  border-top: 1px solid var(--border-strong);
+  padding: 6px 0;
+}
+
+.runtime-field > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.runtime-field > summary::-webkit-details-marker {
+  display: none;
+}
+
+.runtime-field > summary::before {
+  content: '›';
+  color: var(--text-tertiary);
+  margin-right: 6px;
+}
+
+.runtime-field[open] > summary::before {
+  content: '⌄';
+}
+
+.runtime-field-label {
+  flex-shrink: 0;
+}
+
+.runtime-field-value {
+  margin-left: auto;
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-field-body {
+  padding: 10px 0 6px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+
+/* ============ 启动步骤：模式 + 程序 ============ */
+.step-card-head {
+  gap: 10px;
+}
+
+.mode-switch {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mode-btn:hover {
+  color: var(--text-secondary);
+}
+
+.mode-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+.mode-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.step-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.step-head-left .mode-switch {
+  margin-left: 0;
+}
+
+.step-remove {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.step-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.step-remove:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.step-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.step-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.step-label {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-tertiary);
+  letter-spacing: 0.01em;
+}
+
+.step-field input,
+.step-field select,
+.step-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.step-field input:hover,
+.step-field select:hover,
+.step-field textarea:hover {
+  border-color: var(--text-tertiary);
+}
+
+.step-field input:focus,
+.step-field select:focus,
+.step-field textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.step-field-name {
+  flex: 0 0 160px;
+}
+
+.step-field-type {
+  flex: 0 1 176px;
+}
+
+.step-field-grow {
+  flex: 1 1 240px;
+}
+
+.step-field-env {
+  flex: 0 1 176px;
+}
+
+.step-field .path-picker,
+.step-field .path-picker-row {
+  width: 100%;
+}
+
+.step-field .path-picker-row {
+  display: flex;
+  gap: 6px;
+}
+
+.step-field .path-picker-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.step-field-compact {
+  flex: 0 0 auto;
+}
+
+.step-field-compact select {
+  min-width: 124px;
+}
+
+.step-field-compact input[type='number'] {
+  width: 84px;
+}
+
+.step-grid-secondary {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  gap: 14px;
+}
+
+.step-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 640px) {
+  .step-field,
+  .step-field-name,
+  .step-field-type,
+  .step-field-env {
+    flex: 1 1 100%;
+  }
+}
+
+/* ============ 运行环境设置：状态卡片 ============ */
+.settings-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-head-row .callout.info.compact {
+  margin-top: 0;
+  padding: 6px 10px;
+  font-size: 11px;
+}
+
+.runtime-card-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.runtime-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.runtime-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runtime-card-name {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.runtime-card-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.runtime-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.runtime-card.ok .runtime-dot {
+  background: var(--success, #22a06b);
+}
+
+.runtime-card.missing .runtime-dot {
+  background: var(--danger);
+}
+
+.runtime-card.missing .runtime-card-path {
+  color: var(--danger);
+}
+
+.runtime-card-path {
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runtime-card-version {
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+.link-btn:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+  text-decoration: none;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+@media (max-width: 720px) {
+  .runtime-card-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.step-field .path-picker-row button {
+  height: 36px;
+}
+
+/* 程序路径 + 选择按钮合成一个输入组 */
+.step-field .path-picker-row {
+  gap: 0;
+}
+
+.step-field .path-picker-row input {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.step-field .path-picker-row button.btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+
+.step-field .path-picker-row button.btn:hover {
+  background: var(--bg-hover);
+}
+
+/* 高级设置内部：单列开关 + 参数区独立分隔 */
+.advanced-settings {
+  gap: 14px;
+}
+
+.advanced-settings .toggle-grid {
+  grid-template-columns: 1fr;
+}
+
+.advanced-settings .toggle-row {
+  max-width: 100%;
+}
+
+.advanced-settings .param-editor {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

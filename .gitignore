@@ -41,3 +41,4 @@ Thumbs.db
 
 # WorkBuddy 工具内部数据（会话记忆等），非项目源码
 .workbuddy/
+output/

@@ -1,11 +1,18 @@
-import type { Step } from '@workbeach/shared';
+import type { JavaEntryKind, RuntimeKind, Step } from '@workbeach/shared';
 import { useI18n } from '../i18n';
 import { PathPickerInput } from './PathPickerInput';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { IconPlus, IconTrash } from './Icons';
 import { shellsForPlatform } from './platform';
+import { RuntimeSelect } from './runtime/RuntimeSelect';
 
-/** 脚本流水线编辑器：多个步骤，每步带右上角移除按钮 */
+const MODES: RuntimeKind[] = ['shell', 'python', 'node', 'java'];
+const JAVA_ENTRY_KINDS: JavaEntryKind[] = ['source', 'class', 'jar', 'module'];
+
+/**
+ * 启动脚本编辑器。模式与脚本同级，只决定「跑什么程序」；
+ * 解释器默认用本机自动探测结果，可在此选择另一个已安装版本。
+ */
 export function PipelineEditor({
   title,
   hint,
@@ -22,6 +29,20 @@ export function PipelineEditor({
   onAdd: () => void;
 }) {
   const { t } = useI18n();
+
+  const modeLabel: Record<RuntimeKind, string> = {
+    shell: t('pipeline.modeShell'),
+    python: 'Python',
+    node: 'Node',
+    java: 'Java',
+  };
+  const entryKindLabel: Record<JavaEntryKind, string> = {
+    source: t('pipeline.entryKind_source'),
+    class: t('pipeline.entryKind_class'),
+    jar: t('pipeline.entryKind_jar'),
+    module: t('pipeline.entryKind_module'),
+  };
+
   return (
     <div className="form-section">
       <div className="form-section-head">
@@ -33,68 +54,228 @@ export function PipelineEditor({
           <IconPlus size={14} /> {t('pipeline.addStep')}
         </button>
       </div>
-      {steps.map((s, i) => (
-        <div className="step-card" key={i}>
-          <div className="step-card-head">
-            <span className="step-index">{t('pipeline.step', { index: i + 1 })}</span>
-            <button className="row-remove" type="button" onClick={() => onRemove(i)} title={t('pipeline.removeStep')}>
-              <IconTrash size={15} />
-            </button>
+
+      {steps.map((s, i) => {
+        const kind: RuntimeKind = s.runtime?.kind ?? 'shell';
+        const isLang = kind !== 'shell';
+        const entryKind: JavaEntryKind = s.runtime?.entryKind ?? 'source';
+        const entry = s.runtime?.entry ?? (isLang ? s.command : '');
+        const interpreter = s.runtime?.interpreter;
+
+        const switchKind = (next: RuntimeKind) => {
+          if (next === 'shell') {
+            onChange({ runtime: undefined }, i);
+            return;
+          }
+          const nextEntry = isLang ? (s.runtime?.entry ?? '') : s.type === 'script-file' ? s.command : '';
+          onChange(
+            {
+              type: 'script-file',
+              command: nextEntry,
+              runtime: { kind: next, entry: nextEntry, ...(next === 'java' ? { entryKind } : {}) },
+            },
+            i,
+          );
+        };
+
+        const setEntry = (value: string) =>
+          onChange(
+            {
+              command: value,
+              runtime: {
+                kind,
+                entry: value,
+                ...(kind === 'java' ? { entryKind } : {}),
+                ...(interpreter ? { interpreter } : {}),
+              },
+            },
+            i,
+          );
+
+        return (
+          <div className="step-card" key={i}>
+            <div className="step-card-head">
+              <div className="step-head-left">
+                <span className="step-index">{t('pipeline.step', { index: i + 1 })}</span>
+                <div className="mode-switch" role="group" aria-label={t('pipeline.mode')}>
+                  {MODES.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`mode-btn ${kind === m ? 'active' : ''}`}
+                      aria-pressed={kind === m}
+                      onClick={() => switchKind(m)}
+                    >
+                      {modeLabel[m]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button className="step-remove" type="button" onClick={() => onRemove(i)} title={t('pipeline.removeStep')}>
+                <IconTrash size={15} />
+              </button>
+            </div>
+
+            <div className="step-grid">
+              <label className="step-field step-field-name">
+                <span className="step-label">{t('pipeline.labelName')}</span>
+                <input
+                  placeholder={t('pipeline.stepName')}
+                  value={s.name}
+                  onChange={(e) => onChange({ name: e.target.value }, i)}
+                />
+              </label>
+
+              {isLang ? (
+                <>
+                  {kind === 'java' && (
+                    <label className="step-field step-field-type">
+                      <span className="step-label">{t('pipeline.labelType')}</span>
+                      <select
+                        value={entryKind}
+                        onChange={(e) =>
+                          onChange(
+                            {
+                              runtime: {
+                                kind,
+                                entry,
+                                entryKind: e.target.value as JavaEntryKind,
+                                ...(interpreter ? { interpreter } : {}),
+                              },
+                            },
+                            i,
+                          )
+                        }
+                      >
+                        {JAVA_ENTRY_KINDS.map((k) => (
+                          <option key={k} value={k}>{entryKindLabel[k]}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="step-field step-field-grow">
+                    <span className="step-label">{t('pipeline.labelProgram')}</span>
+                    {kind === 'java' && (entryKind === 'class' || entryKind === 'module') ? (
+                      <input
+                        value={entry}
+                        placeholder={t('pipeline.entryTextPlaceholder')}
+                        onChange={(e) => setEntry(e.target.value)}
+                      />
+                    ) : (
+                      <PathPickerInput
+                        value={entry}
+                        onChange={setEntry}
+                        kinds={['file']}
+                        placeholder={t('pipeline.pickProgram')}
+                      />
+                    )}
+                  </label>
+
+                  <label className="step-field step-field-env">
+                    <span className="step-label">{t('pipeline.labelEnv')}</span>
+                    <RuntimeSelect
+                      kind={kind}
+                      value={interpreter}
+                      onChange={(p) =>
+                        onChange(
+                          {
+                            runtime: {
+                              kind,
+                              entry,
+                              ...(kind === 'java' ? { entryKind } : {}),
+                              ...(p ? { interpreter: p } : {}),
+                            },
+                          },
+                          i,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className="step-field step-field-type">
+                    <span className="step-label">{t('pipeline.labelKind')}</span>
+                    <select
+                      value={s.type}
+                      onChange={(e) => onChange({ type: e.target.value as Step['type'] }, i)}
+                    >
+                      <option value="script-file">{t('pipeline.typeFile')}</option>
+                      <option value="inline">{t('pipeline.typeInline')}</option>
+                    </select>
+                  </label>
+
+                  {s.type === 'script-file' ? (
+                    <label className="step-field step-field-grow">
+                      <span className="step-label">{t('pipeline.labelScript')}</span>
+                      <PathPickerInput
+                        value={s.command}
+                        onChange={(p) => onChange({ command: p }, i)}
+                        kinds={['file']}
+                        placeholder={t('pipeline.pickScript')}
+                      />
+                    </label>
+                  ) : (
+                    <div className="step-field step-field-grow">
+                      <span className="step-label">{t('pipeline.labelCommand')}</span>
+                      <AutoGrowTextarea
+                        className="cmd-input"
+                        placeholder={t('pipeline.commandPlaceholder')}
+                        value={s.command}
+                        minRows={2}
+                        maxHeight={200}
+                        onChange={(e) => onChange({ command: e.target.value }, i)}
+                      />
+                    </div>
+                  )}
+
+                  <label className="step-field step-field-env">
+                    <span className="step-label">Shell</span>
+                    <select
+                      value={s.shell}
+                      onChange={(e) => onChange({ shell: e.target.value as Step['shell'] }, i)}
+                    >
+                      {shellsForPlatform(['bash', 'zsh', 'sh', 'cmd', 'powershell']).map((sh) => (
+                        <option key={sh} value={sh}>{sh}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+
+            {isLang && kind === 'java' && entryKind === 'source' && (
+              <div className="step-hint">{t('pipeline.javaSourceHint')}</div>
+            )}
+
+            <div className="step-grid step-grid-secondary">
+              <label className="step-field step-field-compact">
+                <span className="step-label">{t('pipeline.labelDisplay')}</span>
+                <select value={s.display} onChange={(e) => onChange({ display: e.target.value as Step['display'] }, i)}>
+                  <option value="background">{t('pipeline.background')}</option>
+                  <option value="foreground">{t('pipeline.foreground')}</option>
+                </select>
+              </label>
+              <label className="step-field step-field-compact">
+                <span className="step-label">{t('pipeline.labelTimeout')}</span>
+                <input
+                  type="number"
+                  value={s.timeout}
+                  onChange={(e) => onChange({ timeout: Number(e.target.value) || 60 }, i)}
+                />
+              </label>
+              <label className="step-field step-field-compact">
+                <span className="step-label">{t('pipeline.labelOnFail')}</span>
+                <select value={s.onFail} onChange={(e) => onChange({ onFail: e.target.value as Step['onFail'] }, i)}>
+                  <option value="abort">{t('pipeline.abort')}</option>
+                  <option value="continue">{t('pipeline.continue')}</option>
+                </select>
+              </label>
+            </div>
           </div>
-          <div className="step-fields">
-            <input
-              className="step-name"
-              placeholder={t('pipeline.stepName')}
-              value={s.name}
-              onChange={(e) => onChange({ name: e.target.value }, i)}
-            />
-            <select value={s.type} onChange={(e) => onChange({ type: e.target.value as Step['type'] }, i)}>
-              <option value="script-file">{t('pipeline.typeFile')}</option>
-              <option value="inline">{t('pipeline.typeInline')}</option>
-            </select>
-            <select value={s.shell} onChange={(e) => onChange({ shell: e.target.value as Step['shell'] }, i)}>
-              {shellsForPlatform(['bash', 'zsh', 'sh', 'cmd', 'powershell']).map((sh) => (
-                <option key={sh} value={sh}>{sh}</option>
-              ))}
-            </select>
-            <select value={s.display} onChange={(e) => onChange({ display: e.target.value as Step['display'] }, i)}>
-              <option value="background">{t('pipeline.background')}</option>
-              <option value="foreground">{t('pipeline.foreground')}</option>
-            </select>
-          </div>
-          {s.type === 'script-file' ? (
-            <PathPickerInput
-              value={s.command}
-              onChange={(p) => onChange({ command: p }, i)}
-              kinds={['file']}
-              placeholder={t('pipeline.pickScript')}
-            />
-          ) : (
-            <AutoGrowTextarea
-              className="cmd-input"
-              placeholder={t('pipeline.commandPlaceholder')}
-              value={s.command}
-              minRows={3}
-              maxHeight={240}
-              onChange={(e) => onChange({ command: e.target.value }, i)}
-            />
-          )}
-          <div className="step-foot">
-            <label>
-              {t('pipeline.timeout')}{' '}
-              <input type="number" style={{ width: 72 }} value={s.timeout} onChange={(e) => onChange({ timeout: Number(e.target.value) || 60 }, i)} />{' '}
-              {t('pipeline.seconds')}
-            </label>
-            <label>
-              {t('pipeline.onFail')}{' '}
-              <select value={s.onFail} onChange={(e) => onChange({ onFail: e.target.value as Step['onFail'] }, i)}>
-                <option value="abort">{t('pipeline.abort')}</option>
-                <option value="continue">{t('pipeline.continue')}</option>
-              </select>
-            </label>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
