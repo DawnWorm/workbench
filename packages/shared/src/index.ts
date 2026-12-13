@@ -1,0 +1,470 @@
+// 前后端共享的领域模型类型定义
+
+/** 步骤来源类型 */
+export type StepType = 'script-file' | 'inline';
+
+/** 脚本解释器 */
+export type ShellType = 'bash' | 'zsh' | 'sh' | 'cmd' | 'powershell';
+
+/** 终端展示方式 */
+export type DisplayType = 'background' | 'foreground';
+
+/** 步骤失败策略 */
+export type OnFailType = 'abort' | 'continue';
+
+/** 流水线步骤 */
+export interface Step {
+  /** 步骤名 */
+  name: string;
+  /** 步骤来源 */
+  type: StepType;
+  /** 脚本路径（script-file）或内联命令（inline） */
+  command: string;
+  /** 解释器 */
+  shell: ShellType;
+  /** 工作目录（可选） */
+  cwd?: string;
+  /** 超时秒数 */
+  timeout: number;
+  /** 后台/前台终端 */
+  display: DisplayType;
+  /** 失败策略 */
+  onFail: OnFailType;
+}
+
+/** 脚本流水线（启动/停止/检查均为此结构） */
+export interface Pipeline {
+  steps: Step[];
+}
+
+/** 检查项类型 */
+export type HealthCheckType = 'url' | 'script' | 'port';
+
+/** 健康检查项 */
+export interface HealthCheck {
+  type: HealthCheckType;
+  /** url 检查的地址；port 检查的 host:port；script 检查的命令 */
+  target: string;
+  /** 检查间隔（秒） */
+  interval: number;
+  /** 超时（秒） */
+  timeout: number;
+}
+
+/** 模块（项目） */
+export interface Module {
+  id: string;
+  name: string;
+  description: string;
+  /** 别名（用于搜索） */
+  aliases: string[];
+  /** 启动流水线 */
+  start: Pipeline;
+  /** 停止流水线 */
+  stop: Pipeline;
+  /** 健康检查项 */
+  healthChecks: HealthCheck[];
+  /** 启动就绪后新 tab 打开的地址 */
+  openUrl?: string;
+  /** 是否置顶（置顶项排最前并醒目标识） */
+  pinned?: boolean;
+  /** 是否收藏（显示在模块页顶部收藏区） */
+  favorite?: boolean;
+  /** 分类名；空表示未分类 */
+  category?: string;
+  /** 排序权重（小的在前；同分组内生效） */
+  sortOrder?: number;
+  /** 创建时间 */
+  createdAt: number;
+  /** 更新时间 */
+  updatedAt: number;
+}
+
+/** 工具类型 */
+export type ToolType = 'command' | 'file' | 'app';
+
+/** 工具 */
+export interface Tool {
+  id: string;
+  name: string;
+  description: string;
+  aliases: string[];
+  type: ToolType;
+  /** command：脚本流水线；file：路径；app：应用标识 */
+  command?: {
+    start: Pipeline;
+    stop: Pipeline;
+    healthChecks: HealthCheck[];
+  };
+  file?: {
+    path: string;
+    /** 自定义打开方式（无默认打开方式时持久化用户选择） */
+    openWith?: string;
+  };
+  app?: {
+    /** 应用标识（bundleId / exe 路径等） */
+    appId: string;
+    /** 自定义显示名（可选） */
+    displayName?: string;
+    /** 图标（可选，base64 或路径） */
+    icon?: string;
+  };
+  /** 是否置顶（置顶项排最前并醒目标识） */
+  pinned?: boolean;
+  /** 是否收藏（显示在工具页顶部收藏栏） */
+  favorite?: boolean;
+  /** 分类名；空表示未分类 */
+  category?: string;
+  /** 排序权重（小的在前；同分组内生效） */
+  sortOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 运行状态 */
+export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
+
+/** 模块运行状态 */
+export interface ModuleStatus {
+  moduleId: string;
+  status: RuntimeStatus;
+  /** 各健康检查的最近结果 */
+  checks: { target: string; healthy: boolean; lastChecked: number }[];
+  /** 当前执行到的步骤名 */
+  currentStep?: string;
+  /** 最近一次错误信息 */
+  error?: string;
+}
+
+/** 主题模式 */
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+/** 导航位置 */
+export type NavPosition = 'left' | 'top';
+
+/** 设置 */
+export interface Settings {
+  theme: ThemeMode;
+  navPosition: NavPosition;
+  /** 模块分类显示顺序（分类名数组；未分类用空串 '' 表示） */
+  moduleCategoryOrder?: string[];
+  /** 工具分类显示顺序 */
+  toolCategoryOrder?: string[];
+  /** 智能体设置（生效智能体 / 默认模型与权限） */
+  agent?: AgentSettings;
+  /** 界面语言 */
+  language?: UILanguage;
+}
+
+/** 界面语言 */
+export type UILanguage = 'zh' | 'en';
+
+/** 重排请求：提交完整的分组顺序与分类顺序 */
+export interface ReorderPayload {
+  kind: 'module' | 'tool';
+  /** 分类顺序（'' 代表未分类） */
+  categoryOrder: string[];
+  /** 条目顺序：key 为 id，value 为组内序号 */
+  order: Record<string, number>;
+}
+
+/** API 统一错误结构 */
+export interface ApiError {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+/** WebSocket 事件 */
+export type WsEvent =
+  | { type: 'status'; payload: ModuleStatus }
+  | { type: 'hello'; payload: { serverTime: number } };
+
+/** 搜索查询参数 */
+export interface SearchQuery {
+  q: string;
+  /** 搜索范围：module / tool / all */
+  scope?: 'module' | 'tool' | 'all';
+}
+
+/** 搜索结果条目 */
+export interface SearchResultItem {
+  kind: 'module' | 'tool';
+  id: string;
+  name: string;
+  description: string;
+  /** 匹配得分 */
+  score: number;
+  /** 命中原因（拼音/模糊/精确） */
+  matchedBy: 'exact' | 'fuzzy' | 'pinyin';
+}
+
+// ============================================================
+// 智能体（Agent CLI）
+// ============================================================
+
+/** 已接入的智能体标识（新增智能体时同步这里与 registry） */
+export const AGENT_IDS = ['claude', 'workbuddy-code', 'codex', 'qoder', 'trae', 'dsh'] as const;
+export type AgentId = (typeof AGENT_IDS)[number];
+
+/** 模型清单来源 */
+export type AgentModelSource = 'dynamic-cli' | 'config-file' | 'static' | 'none';
+
+/** 能力声明：UI 据此决定可开哪些模式、能渲染哪些块 */
+export interface AgentCapabilities {
+  chat: boolean;
+  terminal: boolean;
+  resume: boolean;
+  streaming: boolean;
+  thinking: boolean;
+  toolCalls: boolean;
+  commandLog: boolean;
+  modelSource: AgentModelSource;
+  /** 是否允许用户手输模型名 */
+  allowCustomModel: boolean;
+  reasoningEffort: boolean;
+  /** 用量可获取的字段；缺失字段一律不显示，不写 0 */
+  usage: { tokens: boolean; cost: boolean; credits: boolean; duration: boolean };
+}
+
+/** 探测结果（绿点 / 灰点） */
+export interface AgentAvailability {
+  id: AgentId;
+  displayName: string;
+  vendor: string;
+  description: string;
+  available: boolean;
+  path?: string;
+  version?: string;
+  /** 不可用原因 / 附加提示（未安装、未登录、版本探测失败…） */
+  reason?: string;
+  /** 原因代码：前端据此做 i18n，reason 作为兜底与详情 */
+  reasonCode?: 'not_installed' | 'probe_failed' | 'detect_failed';
+  capabilities: AgentCapabilities;
+}
+
+/** 单个模型选项 */
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+/** 模型清单 */
+export interface AgentModelList {
+  source: AgentModelSource;
+  items: AgentModelOption[];
+  allowCustom: boolean;
+  fetchedAt: number;
+  /** 取不到时的说明（如「该 CLI 未提供模型列表，可手动输入」） */
+  note?: string;
+}
+
+/** 权限风险等级 */
+export type PermissionRisk = 'safe' | 'medium' | 'danger';
+
+/** 权限选项 */
+export interface AgentPermissionOption {
+  id: string;
+  label: string;
+  risk: PermissionRisk;
+  description: string;
+}
+
+/** 某智能体的可选项（模型 + 权限） */
+export interface AgentOptionsPayload {
+  models: AgentModelList;
+  permissions: AgentPermissionOption[];
+}
+
+/** 聊天中携带的图片（base64，不含 data: 前缀） */
+export interface AgentImage {
+  mediaType: string;
+  data: string;
+}
+
+/** 用户随消息发送的图片（data URL 形式，前端粘贴得到） */
+export interface AgentImageInput {
+  name: string;
+  /** 形如 data:image/png;base64,xxxx */
+  dataUrl: string;
+}
+
+/** 工具调用大类，前端据此选图标与展示模板 */
+export type ToolKind =
+  | 'bash'
+  | 'read'
+  | 'write'
+  | 'edit'
+  | 'search'
+  | 'mcp'
+  | 'task'
+  | 'web'
+  | 'other';
+
+/** 用量（各家字段映射见方案第九章）；缺失字段用 undefined，绝不写 0 */
+export interface AgentUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  costUsd?: number;
+  credits?: number;
+  costBasis?: 'reported' | 'estimated' | 'unknown';
+  durationMs?: number;
+  apiDurationMs?: number;
+  ttftMs?: number;
+  numTurns?: number;
+  modelUsage?: Record<
+    string,
+    {
+      inputTokens?: number;
+      outputTokens?: number;
+      cacheReadTokens?: number;
+      cacheCreationTokens?: number;
+      costUsd?: number;
+      credits?: number;
+      contextWindow?: number;
+      maxOutputTokens?: number;
+    }
+  >;
+  source: 'reported' | 'partial' | 'unavailable';
+}
+
+/** 归一化后的聊天事件：核心层与 UI 只认这个 */
+export type AgentChatEvent =
+  | { type: 'user.message'; text: string }
+  | {
+      type: 'session.started';
+      agentId: string;
+      sessionId?: string;
+      model?: string;
+      permissionMode?: string;
+    }
+  | {
+      type: 'env.info';
+      cliVersion?: string;
+      model?: string;
+      permissionMode?: string;
+      cwd?: string;
+      tools?: string[];
+      mcpServers?: { name: string; status: string }[];
+    }
+  | { type: 'turn.started' }
+  | { type: 'turn.completed'; usage?: AgentUsage }
+  | { type: 'turn.failed'; message: string }
+  | { type: 'message.delta'; text: string }
+  | { type: 'message.completed'; text: string }
+  | { type: 'thinking.delta'; text: string }
+  | { type: 'thinking.completed'; text: string }
+  | { type: 'tool.call'; id: string; name: string; kind: ToolKind; title?: string; input?: unknown }
+  | { type: 'tool.result'; id: string; ok: boolean; output?: string; truncated?: boolean; images?: AgentImage[] }
+  | { type: 'command.started'; id: string; command: string; cwd?: string }
+  | { type: 'command.output'; id: string; chunk: string }
+  | { type: 'command.finished'; id: string; exitCode?: number }
+  | { type: 'file.change'; id: string; path: string; change: 'add' | 'modify' | 'delete'; diff?: string }
+  | { type: 'todo.updated'; items: { text: string; done: boolean }[] }
+  | { type: 'subagent.status'; id: string; name: string; status: string; detail?: string }
+  | { type: 'usage'; usage: AgentUsage }
+  | { type: 'log'; level: 'info' | 'warn' | 'error'; text: string }
+  | { type: 'error'; message: string; code?: string }
+  | { type: 'raw'; line: string };
+
+/** 交互方式 */
+export type AgentChatMode = 'chat' | 'terminal';
+
+/** 单个智能体的设置 */
+export interface AgentPerAgentSettings {
+  /** '' / undefined = 跟随 CLI 默认 */
+  model?: string;
+  permissionMode?: string;
+  reasoningEffort?: string;
+  extraArgs?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}
+
+/** 智能体设置 */
+export interface AgentSettings {
+  activeId?: AgentId | null;
+  mode: AgentChatMode;
+  defaultCwd?: string;
+  perAgent?: Partial<Record<AgentId, AgentPerAgentSettings>>;
+}
+
+/** 发起一轮聊天的请求（WS start 帧） */
+export interface AgentTurnRequest {
+  agentId?: AgentId;
+  prompt: string;
+  cwd?: string;
+  resumeSessionId?: string;
+  /** 工作台侧会话 id：缺省时新建会话索引行，已有则追加该轮 */
+  appSessionId?: string;
+  /** 请求级覆盖：只影响本次发送 */
+  model?: string;
+  permissionMode?: string;
+  reasoningEffort?: string;
+  /** 随消息附带的图片（粘贴上传），后端落临时文件后随 prompt 交给 CLI */
+  images?: AgentImageInput[];
+}
+
+/** WS 服务端消息 */
+export type AgentWsServerMessage =
+  | {
+      type: 'session';
+      sessionId: string;
+      /** 工作台侧会话 id（落盘索引行），前端持久保存用于续接 */
+      appSessionId?: string;
+      agentId: string;
+      model?: string;
+      permissionMode?: string;
+    }
+  | { type: 'event'; seq: number; event: AgentChatEvent }
+  | { type: 'end'; status: 'ok' | 'error' | 'cancelled'; usage?: AgentUsage }
+  | { type: 'error'; message: string };
+
+/** WS 客户端消息 */
+export type AgentWsClientMessage =
+  | { type: 'start'; request: AgentTurnRequest }
+  | { type: 'cancel' };
+
+/** 会话历史条目（列表页只查索引） */
+export interface AgentSessionSummary {
+  id: string;
+  agentId: string;
+  title: string;
+  preview: string;
+  /** CLI 侧会话 id（续接用） */
+  cliSessionId?: string;
+  model?: string;
+  permissionMode?: string;
+  cwd?: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 用量总览（仪表盘卡片） */
+export interface AgentUsageSummary {
+  from: number;
+  to: number;
+  turns: number;
+  okTurns: number;
+  errorTurns: number;
+  cancelledTurns: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  costUsd?: number;
+  credits?: number;
+  /** 有 token 上报的轮次占比（0..1），没有数据时为 null */
+  usageCoverage: number | null;
+  avgDurationMs: number | null;
+  toolCalls: number;
+  commandCalls: number;
+  commandFailures: number;
+  fileChanges: number;
+}

@@ -1,0 +1,213 @@
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Pipeline, Step } from '@workbeach/shared';
+import type { PlatformAdapter } from '../platform/adapter.js';
+
+/** 步骤执行回调，用于驱动前端进度 */
+export interface StepObserver {
+  onStepStart?(step: Step, index: number, total: number): void;
+  onStepEnd?(step: Step, index: number, total: number, ok: boolean, output: string): void;
+  onLog?(step: Step, line: string): void;
+}
+
+/** 单个步骤执行结果 */
+export interface StepResult {
+  step: Step;
+  ok: boolean;
+  output: string;
+  error?: string;
+}
+
+/**
+ * 脚本流水线执行器：串行执行多个 Step。
+ * 支持 script-file / inline，后台 / 前台，失败 abort / continue。
+ *
+ * 重要：启动类脚本通常是长驻进程（如服务、模型），不能在请求里等待其结束。
+ * 因此采用「spawn 后立即返回」的语义：只要进程成功拉起即视为该步骤成功，
+ * 真正的「就绪」由 HealthCheck 轮询判定。输出写入日志目录供排查。
+ */
+export class PipelineRunner {
+  private readonly backgroundProcesses = new Map<string, ChildProcess>();
+
+  constructor(
+    private readonly adapter: PlatformAdapter,
+    private readonly logDir?: string,
+  ) {}
+
+  async run(
+    pipeline: Pipeline,
+    opts: { cwd?: string; observer?: StepObserver; logPrefix?: string } = {},
+  ): Promise<StepResult[]> {
+    const results: StepResult[] = [];
+    const steps = pipeline.steps ?? [];
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      opts.observer?.onStepStart?.(step, i, steps.length);
+      const result = await this.runStep(step, opts.cwd ?? step.cwd, opts.observer, opts.logPrefix);
+      results.push(result);
+      opts.observer?.onStepEnd?.(step, i, steps.length, result.ok, result.output);
+      if (!result.ok && step.onFail === 'abort') {
+        break;
+      }
+    }
+    return results;
+  }
+
+  private runStep(
+    step: Step,
+    cwd: string | undefined,
+    observer?: StepObserver,
+    logPrefix?: string,
+  ): Promise<StepResult> {
+    return new Promise((resolve) => {
+      const { cmd, args } = this.adapter.buildSpawnArgs(step);
+      const fullCommand = [cmd, ...args].join(' ');
+
+      // 准备日志文件
+      let logStream: fs.WriteStream | undefined;
+      let logPath = '';
+      if (this.logDir) {
+        fs.mkdirSync(this.logDir, { recursive: true });
+        const safeName = (logPrefix ?? step.name ?? 'step').replace(/[^\w\u4e00-\u9fa5-]/g, '_');
+        logPath = path.join(this.logDir, `${safeName}.log`);
+        logStream = fs.createWriteStream(logPath, { flags: 'a' });
+        logStream.write(`\n===== ${new Date().toISOString()} | ${step.name || 'step'} =====\n$ ${fullCommand}\n`);
+      }
+
+      let spawnError: Error | undefined;
+      let child: ChildProcess;
+      const isWin = process.platform === 'win32';
+      try {
+        child = spawn(cmd, args, {
+          cwd,
+          shell: false,
+          // POSIX：detached 让脚本自成进程组，父进程退出后仍存活；
+          // Windows：detached 会新开控制台窗口且破坏管道，改用 windowsHide 隐藏窗口
+          detached: !isWin,
+          windowsHide: isWin,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        spawnError = err as Error;
+        logStream?.end();
+        resolve({
+          step,
+          ok: false,
+          output: '',
+          error: `sys:spawnFailed:${JSON.stringify({ p1: spawnError.message })}`,
+        });
+        return;
+      }
+
+      // 记录后台进程（供 stop 使用）
+      const procKey = logPrefix ? `${logPrefix}:${step.name}` : step.name;
+      this.backgroundProcesses.set(procKey, child);
+      child.on('close', () => this.backgroundProcesses.delete(procKey));
+
+      let output = '';
+      const capture = (d: Buffer) => {
+        const line = d.toString();
+        output += line;
+        logStream?.write(line);
+        observer?.onLog?.(step, line);
+      };
+      child.stdout?.on('data', capture);
+      child.stderr?.on('data', capture);
+
+      child.on('error', (err) => {
+        spawnError = err;
+        logStream?.write(`[error] ${err.message}\n`);
+      });
+
+      // 关键：进程拉起后短暂观察（0.5s），若立即异常退出则判失败；
+      // 否则视为「已在后台运行」，立即返回成功，不等待长驻脚本结束。
+      const settleDelay = 500;
+      const timer = setTimeout(() => {
+        const exitCode = child.exitCode;
+        const signaled = child.signalCode !== null;
+        if (spawnError) {
+          resolve({ step, ok: false, output, error: spawnError.message });
+        } else if (exitCode !== null && exitCode !== 0) {
+          resolve({
+            step,
+            ok: false,
+            output,
+            error: `sys:scriptExitFast:${JSON.stringify({ p1: String(exitCode), p2: output.slice(-300) })}`,
+          });
+        } else if (signaled) {
+          resolve({
+            step,
+            ok: false,
+            output,
+            error: `sys:scriptKilled:${JSON.stringify({ p1: output.slice(-300) })}`,
+          });
+        } else {
+          // exitCode===0（一次性脚本完成）或 null（长驻脚本仍在跑）都视为成功
+          const msg = exitCode === 0 ? '已执行完成' : '已在后台运行';
+          if (logPath) logStream?.write(`[runner] ${msg} (pid ${child.pid})\n`);
+          resolve({ step, ok: true, output, error: undefined });
+        }
+        child.unref();
+        logStream?.end();
+      }, settleDelay);
+
+      // 若脚本在观察期内就退出，清理定时器但仍走上面的判定（通过 exitCode）
+      child.on('close', () => {
+        if (spawnError === undefined && child.exitCode !== 0 && timer) {
+          // 立即退出为异常的情况，提前结束观察
+          clearTimeout(timer);
+          resolve({
+            step,
+            ok: false,
+            output,
+            error: `sys:scriptExited:${JSON.stringify({ p1: String(child.exitCode), p2: output.slice(-300) })}`,
+          });
+          logStream?.end();
+        }
+      });
+    });
+  }
+
+  /** 停止指定步骤启动的后台进程（跨平台） */
+  stopProcess(name: string): boolean {
+    const child = this.backgroundProcesses.get(name);
+    if (!child || !child.pid) return false;
+
+    // Windows：负 PID 进程组信号不可用，用 taskkill /T 结束整棵进程树
+    if (process.platform === 'win32') {
+      try {
+        execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+        this.backgroundProcesses.delete(name);
+        return true;
+      } catch {
+        try {
+          child.kill();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+
+    // POSIX：优先终止整个进程组（detached 后子进程自成组）
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        return false;
+      }
+    }
+    this.backgroundProcesses.delete(name);
+    return true;
+  }
+
+  listProcesses(): { name: string; pid: number | undefined }[] {
+    return [...this.backgroundProcesses.entries()].map(([name, c]) => ({
+      name,
+      pid: c.pid,
+    }));
+  }
+}

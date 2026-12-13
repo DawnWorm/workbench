@@ -1,0 +1,138 @@
+import { Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
+import { useTheme } from './theme/ThemeContext';
+import { useI18n } from './i18n';
+import { api } from './api/client';
+import { AgentPage } from './pages/AgentPage';
+import { ModulesPage } from './pages/ModulesPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import {
+  IconAgent,
+  IconModules,
+  IconTools,
+  IconSettings,
+  IconChevron,
+  IconSun,
+  IconMoon,
+} from './components/Icons';
+import './styles/app.css';
+
+function Sidebar() {
+  const { sidebarCollapsed, setSidebarCollapsed, navPosition } = useTheme();
+  const { t } = useI18n();
+  const collapsed = sidebarCollapsed && navPosition === 'left';
+
+  const items = [
+    { to: '/agent', label: t('nav.agent'), Icon: IconAgent },
+    { to: '/modules', label: t('nav.modules'), Icon: IconModules },
+    { to: '/tools', label: t('nav.tools'), Icon: IconTools },
+    { to: '/settings', label: t('nav.settings'), Icon: IconSettings },
+  ];
+
+  return (
+    <nav className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
+      <div className="sidebar-brand">
+        <div className="brand-mark">W</div>
+        {!collapsed && <span className="brand-name">{t('app.name')}</span>}
+      </div>
+
+      <div className="sidebar-nav">
+        {items.map(({ to, label, Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            title={collapsed ? label : undefined}
+          >
+            <Icon size={20} />
+            {!collapsed && <span className="nav-label">{label}</span>}
+          </NavLink>
+        ))}
+      </div>
+
+      <button
+        className="collapse-toggle"
+        onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+        title={collapsed ? t('app.expand') : t('app.collapse')}
+      >
+        <IconChevron size={18} className={collapsed ? 'chevron-right' : ''} />
+        {!collapsed && <span>{t('app.collapse')}</span>}
+      </button>
+    </nav>
+  );
+}
+
+function Topbar() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const { locale, setLocale, t } = useI18n();
+  const location = useLocation();
+
+  const titles: Record<string, { title: string; subtitle: string }> = {
+    '/agent': { title: t('page.agentTitle'), subtitle: t('page.agentSubtitle') },
+    '/modules': { title: t('page.modulesTitle'), subtitle: t('page.modulesSubtitle') },
+    '/tools': { title: t('page.toolsTitle'), subtitle: t('page.toolsSubtitle') },
+    '/settings': { title: t('page.settingsTitle'), subtitle: t('page.settingsSubtitle') },
+  };
+  const meta = titles[location.pathname] ?? { title: t('app.name'), subtitle: '' };
+
+  const toggleLocale = () => {
+    const next = locale === 'zh' ? 'en' : 'zh';
+    setLocale(next);
+    // 语言偏好落库，换设备后也能带上
+    void api.put('/api/settings', { language: next }).catch(() => {});
+  };
+
+  return (
+    <header className="topbar">
+      <div className="topbar-heading">
+        <h1>{meta.title}</h1>
+        <span className="topbar-subtitle">{meta.subtitle}</span>
+      </div>
+      <div style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+        <button
+          type="button"
+          className="lang-toggle"
+          onClick={toggleLocale}
+          title={t('app.languageToggle')}
+          aria-label={t('app.languageToggle')}
+        >
+          {locale === 'zh' ? '中' : 'ENG'}
+        </button>
+        <button
+          className="icon-btn theme-toggle"
+          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          title={resolvedTheme === 'dark' ? t('app.themeToLight') : t('app.themeToDark')}
+        >
+          {resolvedTheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+export function App() {
+  const { navPosition } = useTheme();
+  const location = useLocation();
+  const isAgent = location.pathname === '/agent' || location.pathname === '/';
+
+  return (
+    <div className={`app-layout nav-${navPosition}`}>
+      <Sidebar />
+      <main className="main-area">
+        <Topbar />
+        <div className="content">
+          {/* 智能体页常驻挂载：切换菜单只隐藏不卸载，聊天内容与流式连接得以保留 */}
+          <div className="agent-keepalive" hidden={!isAgent}>
+            <AgentPage />
+          </div>
+          <Routes>
+            <Route path="/" element={<Navigate to="/agent" replace />} />
+            <Route path="/modules" element={<ModulesPage />} />
+            <Route path="/tools" element={<ToolsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Routes>
+        </div>
+      </main>
+    </div>
+  );
+}

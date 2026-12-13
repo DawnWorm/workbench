@@ -1,0 +1,173 @@
+import { execFile, exec } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { Step } from '@workbeach/shared';
+import type { PlatformAdapter, InstalledApp } from './adapter.js';
+
+const execFileP = promisify(execFile);
+const execP = promisify(exec);
+
+/** Windows 平台适配 */
+export class WinAdapter implements PlatformAdapter {
+  readonly name = 'win' as const;
+
+  async openPath(path: string): Promise<void> {
+    await execFileP('cmd', ['/c', 'start', '', path]);
+  }
+
+  async openApp(appId: string): Promise<void> {
+    // appId 为 exe 路径或已注册应用名
+    await execFileP('cmd', ['/c', 'start', '', appId]);
+  }
+
+  async resolveAppIcon(appId: string): Promise<string | undefined> {
+    // Windows 图标提取需要 PowerShell，初版返回 undefined 走占位
+    try {
+      const script = `Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Icon]::ExtractAssociatedIcon("${appId}"); if($i){ $b=$i.ToBitmap(); $ms=New-Object IO.MemoryStream; $b.Save($ms,[System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($ms.ToArray()) }`;
+      const { stdout } = await execP(`powershell -NoProfile -Command "${script}"`);
+      if (stdout.trim()) return `data:image/png;base64,${stdout.trim()}`;
+    } catch {
+      // ignore
+    }
+    return undefined;
+  }
+
+  async listOpenWithOptions(path: string): Promise<{ label: string; command: string }[]> {
+    try {
+      const { stdout } = await execP(
+        `powershell -NoProfile -Command "Get-Content 'HKLM:\\SOFTWARE\\Classes\\' -ErrorAction SilentlyContinue | Out-Null; (Get-ItemProperty 'HKLM:\\SOFTWARE\\Classes\\Applications\\*' -ErrorAction SilentlyContinue) | ForEach-Object { $_.PSChildName } | Select-Object -First 20"`,
+      );
+      return stdout
+        .split('\n')
+        .map((p) => p.trim())
+        .filter((p) => p.endsWith('.exe'))
+        .map((p) => ({ label: p.replace(/\.exe$/i, ''), command: p }));
+    } catch {
+      return [];
+    }
+  }
+
+  async pickPath(kind: 'file' | 'folder'): Promise<{ canceled: boolean; paths: string[] }> {
+    const script =
+      kind === 'folder'
+        ? `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`
+        : `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '选择文件'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }`;
+    try {
+      const { stdout } = await execFileP(
+        'powershell',
+        ['-NoProfile', '-STA', '-Command', script],
+        { timeout: 300000 },
+      );
+      const path = stdout.trim();
+      return path ? { canceled: false, paths: [path] } : { canceled: true, paths: [] };
+    } catch {
+      return { canceled: true, paths: [] };
+    }
+  }
+
+  /**
+   * Windows 执行参数：
+   * - 脚本文件按扩展名选择解释器（.ps1→powershell -File，.bat/.cmd→cmd /c，其它→交给 cmd /c）
+   * - 内联命令按 step.shell 选择 cmd /c 或 powershell -Command
+   */
+  /**
+   * 列出已安装应用：枚举开始菜单快捷方式（.lnk），解析指向的 .exe。
+   * 返回的 appId 为 exe 绝对路径，`cmd /c start "" <exe>` 可直接打开。
+   */
+  async listInstalledApps(): Promise<InstalledApp[]> {
+    const script = `
+$ErrorActionPreference='SilentlyContinue'
+$shell = New-Object -ComObject WScript.Shell
+$roots = @(
+  "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs",
+  "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs",
+  "$env:PUBLIC\\Desktop"
+)
+$seen = @{}
+$out = @()
+foreach ($r in $roots) {
+  Get-ChildItem -Path $r -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+    $target = $shell.CreateShortcut($_.FullName).TargetPath
+    if ($target -and $target.ToLower().EndsWith('.exe') -and (Test-Path $target)) {
+      if (-not $seen.ContainsKey($target)) {
+        $seen[$target] = $true
+        $out += [pscustomobject]@{ name = $_.BaseName; appId = $target; detail = $target }
+      }
+    }
+  }
+}
+$out | Sort-Object name | ConvertTo-Json -Compress
+`;
+    try {
+      const { stdout } = await execFileP(
+        'powershell',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        { timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      );
+      const text = stdout.trim();
+      if (!text) return [];
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return list
+        .filter((a: InstalledApp) => a?.name && a?.appId)
+        .map((a: InstalledApp) => ({ appId: a.appId, name: a.name, detail: a.detail }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 检测应用是否运行。
+   * 用 PowerShell 输出 JSON（避免 tasklist 在中文系统下的 GBK 编码问题），
+   * 按 exe 文件名精确比对；UWP 应用（AppUserModelID）走 AppUserModelID 匹配。
+   */
+  async isAppRunning(appId: string): Promise<boolean> {
+    const isExe = /\.exe$/i.test(appId);
+    // 转义单引号，防止命令注入
+    const safeId = appId.replace(/'/g, "''");
+
+    // exe：按 ProcessName 精确比对（不区分大小写）
+    // UWP：AppUserModelID 是 appId 的前缀（如 Microsoft.WindowsCalculator_xxx!App）
+    const script = isExe
+      ? `$n=[System.IO.Path]::GetFileNameWithoutExtension('${safeId}'); ` +
+        `@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -ieq $n }).Count`
+      : `@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.AppUserModelID -and '${safeId}' -like ($_.AppUserModelID + '*') }).Count`;
+
+    try {
+      const { stdout } = await execFileP(
+        'powershell',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        { timeout: 6000 },
+      );
+      const count = Number(stdout.trim());
+      return Number.isFinite(count) && count > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  buildSpawnArgs(step: Step): { cmd: string; args: string[] } {
+    const cmdText = step.command;
+
+    if (step.type === 'script-file') {
+      const lower = cmdText.toLowerCase();
+      if (lower.endsWith('.ps1')) {
+        return { cmd: 'powershell', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cmdText] };
+      }
+      if (lower.endsWith('.bat') || lower.endsWith('.cmd')) {
+        return { cmd: 'cmd', args: ['/c', cmdText] };
+      }
+      // .sh 等：若装了 Git Bash / WSL 的 bash 则由 bash 执行，否则退回 cmd（大概率失败，但行为可预期）
+      if (lower.endsWith('.sh')) {
+        return { cmd: 'bash', args: [cmdText] };
+      }
+      // 其它（.exe 等）直接执行
+      return { cmd: cmdText, args: [] };
+    }
+
+    // 内联命令
+    if (step.shell === 'powershell') {
+      return { cmd: 'powershell', args: ['-NoProfile', '-Command', cmdText] };
+    }
+    return { cmd: 'cmd', args: ['/c', cmdText] };
+  }
+}

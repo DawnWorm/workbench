@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  AgentAvailability,
+  AgentId,
+  AgentOptionsPayload,
+  AgentSettings,
+  Settings,
+} from '@workbeach/shared';
+import { agentsApi } from '../../api/agents';
+import { useI18n } from '../../i18n';
+import { PathPickerInput } from '../PathPickerInput';
+import { IconRefresh } from '../Icons';
+
+const RISK_KEY: Record<string, string> = {
+  safe: 'risk.safe',
+  medium: 'risk.medium',
+  danger: 'risk.danger',
+};
+
+/** 智能体设置：列表 + 状态点 + 默认模型/权限 + 工作目录 */
+export function AgentSettingsTab() {
+  const { t, locale } = useI18n();
+  const [agents, setAgents] = useState<AgentAvailability[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [options, setOptions] = useState<Record<string, AgentOptionsPayload>>({});
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const agentSettings: AgentSettings = settings?.agent ?? { activeId: null, mode: 'chat' };
+
+  const loadOptions = useCallback(async (list: AgentAvailability[], force = false) => {
+    const available = list.filter((a) => a.available);
+    const entries = await Promise.all(
+      available.map(async (a) => {
+        try {
+          const payload = await agentsApi.options(a.id, force);
+          return [a.id, payload] as const;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const map: Record<string, AgentOptionsPayload> = {};
+    for (const entry of entries) {
+      if (entry) map[entry[0]] = entry[1];
+    }
+    setOptions(map);
+  }, []);
+
+  const load = useCallback(
+    async (force = false) => {
+      if (force) setRefreshing(true);
+      try {
+        const [s, list] = await Promise.all([agentsApi.getSettings(), agentsApi.list(force)]);
+        setSettings(s);
+        setAgents(list.agents);
+        await loadOptions(list.agents, force);
+        setError('');
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [loadOptions],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async (patch: Partial<AgentSettings>) => {
+    setSaving(true);
+    setSettings((prev) => (prev ? { ...prev, agent: { ...agentSettings, ...patch } } : prev));
+    try {
+      const next = await agentsApi.saveAgentSettings(patch);
+      setSettings(next);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const savePerAgent = async (id: AgentId, patch: Record<string, unknown>) => {
+    const current = agentSettings.perAgent?.[id] ?? {};
+    await save({ perAgent: { [id]: { ...current, ...patch } } });
+  };
+
+  /** 不可用原因按 reasonCode 翻译；探测失败时带出原始错误详情 */
+  const reasonText = (a: AgentAvailability): string => {
+    if (!a.reasonCode) return a.reason ?? '';
+    const detail = a.reason ?? '';
+    return t(`agent.reason.${a.reasonCode}`, { detail }, a.reason);
+  };
+
+  const permissionText = (id: string | undefined, fallback?: string, kind: 'label' | 'desc' = 'label'): string => {
+    if (!id) return t('settings.agent.noPermissionOptions');
+    return t(`agent.perm.${id}.${kind}`, undefined, fallback ?? id);
+  };
+
+  const firstAvailable = agents.find((a) => a.available);
+
+  return (
+    <>
+      <div className="settings-section">
+        <div className="agent-settings-head">
+          <div>
+            <span className="settings-label" style={{ marginBottom: 6 }}>
+              {t('settings.agent.title')}
+            </span>
+            <div className="settings-hint">{t('settings.agent.hint')}</div>
+          </div>
+          <button
+            className="btn secondary compact"
+            onClick={() => void load(true)}
+            disabled={refreshing}
+          >
+            <IconRefresh size={14} /> {refreshing ? t('settings.agent.refreshing') : t('settings.agent.refresh')}
+          </button>
+        </div>
+
+        {error && <div className="agent-notice danger">{error}</div>}
+        {loading && <div className="settings-hint">{t('settings.agent.detecting')}</div>}
+
+        <div className="agent-list">
+          {agents.map((a) => {
+            const active = agentSettings.activeId === a.id;
+            const per = agentSettings.perAgent?.[a.id] ?? {};
+            const payload = options[a.id];
+            const models = payload?.models.items ?? [{ id: '', label: t('agent.followDefault') }];
+            const permissions = payload?.permissions ?? [];
+            const isOpen = expanded === a.id;
+            const vendor = t(`agent.vendor.${a.vendor}`, undefined, a.vendor);
+
+            return (
+              <div key={a.id} className={`agent-row-card ${active ? 'active' : ''}`}>
+                <div className="agent-row-main">
+                  <span className={`agent-dot ${a.available ? 'on' : ''}`} title={reasonText(a) || t('agent.block.success')} />
+                  <div className="agent-row-text">
+                    <div className="agent-row-title">
+                      {a.displayName}
+                      <span className="agent-row-vendor">{vendor}</span>
+                      {a.version && <span className="agent-chip">{a.version}</span>}
+                      {!agentSettings.activeId && firstAvailable?.id === a.id && (
+                        <span className="agent-chip ok">{t('settings.agent.defaultActive')}</span>
+                      )}
+                    </div>
+                    <div className="agent-row-sub">{a.available ? a.path : reasonText(a)}</div>
+                  </div>
+                  <div className="agent-row-actions">
+                    <button
+                      className={`btn compact ${active ? '' : 'secondary'}`}
+                      onClick={() => void save({ activeId: a.id })}
+                      disabled={!active && !a.available}
+                    >
+                      {active
+                        ? t('settings.agent.current')
+                        : a.available
+                          ? t('settings.agent.setActive')
+                          : t('settings.agent.unavailable')}
+                    </button>
+                    <button className="btn secondary compact" onClick={() => setExpanded(isOpen ? null : a.id)}>
+                      {isOpen ? t('settings.agent.collapse') : t('settings.agent.configure')}
+                    </button>
+                  </div>
+                </div>
+
+                {isOpen && (
+                  <div className="agent-row-panel">
+                    <label className="agent-field-block">
+                      <span>{t('settings.agent.defaultModel')}</span>
+                      <select
+                        className="agent-select"
+                        value={per.model ?? ''}
+                        onChange={(e) => void savePerAgent(a.id, { model: e.target.value })}
+                      >
+                        {models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.id === '' ? t('agent.followDefault') : m.label}
+                          </option>
+                        ))}
+                      </select>
+                      {payload && (
+                        <span className="settings-hint">
+                          {t(`settings.agent.modelSource.${payload.models.source}`)}
+                          {payload.models.source === 'dynamic-cli' &&
+                            ` · ${t('settings.agent.modelCount', {
+                              count: payload.models.items.filter((m) => m.id).length,
+                            })}`}
+                          {payload.models.source === 'none' && payload.models.allowCustom
+                            ? ` · ${t('settings.agent.customModelHint')}`
+                            : ''}
+                          {locale === 'zh' && payload.models.note ? ` · ${payload.models.note}` : ''}
+                        </span>
+                      )}
+                    </label>
+
+                    <label className="agent-field-block">
+                      <span>{t('settings.agent.defaultPermission')}</span>
+                      <select
+                        className="agent-select"
+                        value={per.permissionMode ?? permissions[0]?.id ?? ''}
+                        onChange={(e) => void savePerAgent(a.id, { permissionMode: e.target.value })}
+                      >
+                        {permissions.map((p) => (
+                          <option key={p.id} value={p.id} className={`risk-${p.risk}`}>
+                            [{t(RISK_KEY[p.risk])}] {t(`agent.perm.${p.id}.label`, undefined, p.label)}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="settings-hint">
+                        {permissions.length
+                          ? permissionText(
+                              per.permissionMode ?? permissions[0]?.id,
+                              permissions.find((p) => p.id === (per.permissionMode ?? permissions[0]?.id))
+                                ?.description,
+                              'desc',
+                            )
+                          : t('settings.agent.noPermissionOptions')}
+                      </span>
+                    </label>
+
+                    <div className="agent-field-block">
+                      <span>{t('settings.agent.defaultCwd')}</span>
+                      <PathPickerInput
+                        value={per.cwd ?? agentSettings.defaultCwd ?? ''}
+                        onChange={(path) => void savePerAgent(a.id, { cwd: path })}
+                        kinds={['folder']}
+                        placeholder={t('settings.agent.cwdPlaceholder')}
+                      />
+                    </div>
+
+                    <label className="agent-field-block">
+                      <span>{t('settings.agent.extraArgs')}</span>
+                      <input
+                        className="agent-input-inline wide"
+                        placeholder={t('settings.agent.extraArgsPlaceholder')}
+                        defaultValue={(per.extraArgs ?? []).join(' ')}
+                        onBlur={(e) => {
+                          const args = e.target.value.trim() ? e.target.value.trim().split(/\s+/) : [];
+                          void savePerAgent(a.id, { extraArgs: args });
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {saving && <div className="badge" style={{ marginTop: 16 }}>{t('settings.agent.savingLabel')}</div>}
+      </div>
+    </>
+  );
+}

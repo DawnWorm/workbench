@@ -1,0 +1,727 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Tool, ToolType, Step } from '@workbeach/shared';
+import { api } from '../api/client';
+import { useSearch } from '../api/useSearch';
+import { useToolRunning } from '../api/useToolRunning';
+import { PathPickerInput } from '../components/PathPickerInput';
+import { PipelineEditor } from '../components/PipelineEditor';
+import { ToggleRow, CategoryInput } from '../components/ItemSettings';
+import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
+import { AppPicker } from '../components/AppPicker';
+import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
+import { useDragReorder } from '../components/useDragReorder';
+import { appIdPlaceholder } from '../components/platform';
+import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
+import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
+import { useI18n } from '../i18n';
+import {
+  IconTools,
+  IconCommand,
+  IconFolder,
+  IconSearch,
+  IconPlus,
+  IconExternal,
+  IconEdit,
+  IconTrash,
+  IconInbox,
+  IconClose,
+  IconListView,
+  IconCardView,
+  IconPin,
+  IconStar,
+  IconChevronDown,
+  IconTag,
+  IconSort,
+  IconGrip,
+} from '../components/Icons';
+
+const EMPTY_STEP: Step = {
+  name: '',
+  type: 'inline',
+  command: '',
+  shell: 'bash',
+  timeout: 60,
+  display: 'background',
+  onFail: 'abort',
+};
+
+export function ToolsPage() {
+  const { t: tr } = useI18n();
+  const typeLabel = (type: ToolType) =>
+    type === 'command' ? tr('tools.typeCommand') : type === 'file' ? tr('tools.typeFile') : tr('tools.typeApp');
+  const [tools, setTools] = useState<Tool[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<Tool | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<ViewMode>(() => loadViewMode('tools'));
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [openWithFor, setOpenWithFor] = useState<{
+    id: string;
+    options: { label: string; command: string }[];
+  } | null>(null);
+  const { results, search, active, clear } = useSearch();
+  const { statuses: runningMap, refresh: refreshRunning } = useToolRunning();
+  // 折叠状态：分类分组默认展开，用户可收起（记录已折叠的 key）
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const toggleCollapse = (key: string) =>
+    setCollapsed((c) => ({ ...c, [key]: !c[key] }));
+  // 收藏区展开状态（共享 hook）
+  const [favOpen, setFavOpen] = useFavoriteToggle('tool');
+
+  // ---- 拖拽排序（共享 hook）----
+  const [sortMode, setSortMode] = useState(false);
+  const [categoryOrder, setCategoryOrder] = useState<string[]>([]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const st = await api.get<{ toolCategoryOrder?: string[] }>('/api/settings');
+        setCategoryOrder(st.toolCategoryOrder ?? []);
+      } catch {
+        /* 忽略 */
+      }
+    })();
+  }, []);
+
+  const exitSortMode = () => setSortMode(false);
+
+  const load = async () => {
+    try {
+      setTools(await api.get<Tool[]>('/api/tools'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const openCreate = () => { setEditing(null); setShowForm(true); };
+  const openEdit = (t: Tool) => { setEditing(t); setShowForm(true); };
+  const toggleView = (v: ViewMode) => { setView(v); saveViewMode('tools', v); };
+  const openSearch = () => { setSearchOpen(true); setTimeout(() => searchRef.current?.focus(), 0); };
+  const closeSearch = () => { clear(); setSearchOpen(false); };
+
+  const handleExecute = async (t: Tool) => {
+    // app 类型已在运行时不重复打开
+    if (t.type === 'app' && runningMap[t.id]) return;
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        message: string;
+        needsOpenWith?: boolean;
+        openWithOptions?: { label: string; command: string }[];
+      }>(`/api/tools/${t.id}/execute`);
+      if (res.needsOpenWith && res.openWithOptions) {
+        setOpenWithFor({ id: t.id, options: res.openWithOptions });
+      }
+      // app 打开后稍等再查状态（应用启动需要时间），随后周期性轮询会持续校正
+      if (t.type === 'app') {
+        setTimeout(() => void refreshRunning(), 1200);
+        setTimeout(() => void refreshRunning(), 3500);
+      }
+    } catch (e) {
+      alert(tr('common.execFailed', { message: (e as Error).message }));
+    }
+  };
+
+  /** 快捷切换置顶：已置顶则取消，否则置顶 */
+  const handleTogglePin = async (t: Tool) => {
+    try {
+      await api.put(`/api/tools/${t.id}`, { pinned: !t.pinned });
+      await load();
+    } catch (e) {
+      alert(tr('common.opFailed', { message: (e as Error).message }));
+    }
+  };
+
+  const handleDelete = async (t: Tool) => {
+    if (!confirm(tr('common.confirmDeleteTool', { name: t.name }))) return;
+    await api.del(`/api/tools/${t.id}`);
+    await load();
+  };
+
+  // 无分类时也要让置顶项排最前
+  const filtered = sortByPinned(
+    active ? tools.filter((t) => results.some((r) => r.kind === 'tool' && r.id === t.id)) : tools,
+  );
+
+  const baseGroups = groupByCategory(filtered, {
+    categoryOrder,
+    respectPinned: !sortMode,
+    uncategorizedLabel: tr('item.uncategorized'),
+  });
+  const { groups, itemProps, groupProps, reset: resetDrag } = useDragReorder<Tool>({
+    kind: 'tool',
+    baseGroups,
+    sortMode,
+    onError: (msg) => alert(tr('common.saveOrderFailed', { message: msg })),
+  });
+  // 最后一个仍展开的分组：添加卡片跟随它，保持网格连续排列
+  const lastExpandedKey = groups.filter((g) => !collapsed[g.key]).pop()?.key ?? null;
+
+
+  const toolIcon = (t: Tool) => {
+    if (t.app?.icon) return <img src={t.app.icon} style={{ width: 20, height: 20 }} alt="" />;
+    const Icon = t.type === 'command' ? IconCommand : t.type === 'file' ? IconFolder : IconTools;
+    return <Icon size={20} />;
+  };
+  const displayName = (t: Tool) => t.app?.displayName ?? t.name;
+
+  const favorites = sortByPinned(tools.filter((t) => t.favorite));
+
+  // 添加卡片：卡片模式为网格项（跟随最后一张），列表模式为底部整行
+  const addTile = active ? null : view === 'card' ? (
+    <button className="add-tile add-tile-cell" onClick={openCreate} key="__add__">
+      <span className="add-tile-icon"><IconPlus size={24} /></span>
+      <span>{tr('tools.addTitle')}</span>
+      <small>{tr('tools.addDesc')}</small>
+    </button>
+  ) : (
+    <button className="add-tile add-tile-inline" onClick={openCreate} key="__add__">
+      <span className="add-tile-icon"><IconPlus size={22} /></span>
+      <span>{tr('tools.addTitle')}</span>
+    </button>
+  );
+
+  const renderToolCard = (t: Tool, groupKey = '') => {
+    const running = Boolean(runningMap[t.id]);
+    const disabled = running;
+    const dp = itemProps(t.id, groupKey);
+    return (
+      <div
+        className={[
+          'card',
+          disabled ? 'card-running st-running' : 'card-clickable',
+          t.pinned ? 'card-pinned' : '',
+          sortMode ? 'sortable' : '',
+          dp.over ? 'drag-over' : '',
+        ].filter(Boolean).join(' ')}
+        key={`c-${t.id}`}
+        title={sortMode ? tr('modules.dragSort') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
+        onClick={sortMode || disabled ? undefined : () => handleExecute(t)}
+        draggable={dp.draggable}
+        onDragStart={dp.onDragStart}
+        onDragOver={dp.onDragOver}
+        onDrop={dp.onDrop}
+        onDragEnd={dp.onDragEnd}
+      >
+        <div className="card-tools" onClick={(e) => e.stopPropagation()}>
+          <button
+            className={`card-tool pin ${t.pinned ? 'active' : ''}`}
+            onClick={() => handleTogglePin(t)}
+            title={t.pinned ? tr('common.unpin') : tr('common.pin')}
+            aria-pressed={Boolean(t.pinned)}
+          >
+            <IconPin size={15} />
+          </button>
+          <button className="card-tool" onClick={() => openEdit(t)} title={tr('common.edit')}><IconEdit size={15} /></button>
+          <button className="card-tool danger" onClick={() => handleDelete(t)} title={tr('common.delete')}><IconTrash size={15} /></button>
+        </div>
+        <div className="card-header">
+          <div className={`card-icon ${running ? 'has-running' : ''}`}>
+            {toolIcon(t)}
+            {running && <span className="status-dot running" title={tr('status.running')} />}
+          </div>
+          <span className="card-title">{displayName(t)}</span>
+        </div>
+        <div className="card-desc">{t.description || tr('common.noDescription')}</div>
+        <div className="card-foot">
+          <span className="card-meta">
+            <span className="type-chip">{typeLabel(t.type)}</span>
+            {active && t.category && (
+              <span className="cat-chip" title={t.category}>
+                <IconTag size={11} />{t.category}
+              </span>
+            )}
+            {running && <span className="flag flag-running">{tr('status.running')}</span>}
+            {t.favorite && <span className="flag flag-fav" title={tr('common.favorite')}><IconStar size={12} />{tr('common.favorite')}</span>}
+          </span>
+          <div className="card-actions" onClick={(e) => e.stopPropagation()}>
+            <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
+              <IconExternal size={14} /> {running ? tr('common.opened') : tr('common.open')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderToolRow = (t: Tool, groupKey = '') => {
+    const running = Boolean(runningMap[t.id]);
+    const disabled = running;
+    const dp = itemProps(t.id, groupKey);
+    return (
+      <div
+        className={[
+          'list-row',
+          disabled ? 'st-running' : 'list-clickable',
+          t.pinned ? 'row-pinned' : '',
+          sortMode ? 'sortable' : '',
+          dp.over ? 'drag-over' : '',
+        ].filter(Boolean).join(' ')}
+        key={`r-${t.id}`}
+        title={sortMode ? tr('modules.dragSort') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
+        onClick={sortMode || disabled ? undefined : () => handleExecute(t)}
+        draggable={dp.draggable}
+        onDragStart={dp.onDragStart}
+        onDragOver={dp.onDragOver}
+        onDrop={dp.onDrop}
+        onDragEnd={dp.onDragEnd}
+      >
+        <div className={`list-icon ${running ? 'has-running' : ''}`}>
+          {toolIcon(t)}
+          {running && <span className="status-dot running" title={tr('status.running')} />}
+        </div>
+        <div className="list-main">
+          <div className="list-name">
+            {displayName(t)} <span className="badge">{typeLabel(t.type)}</span>
+            {active && t.category && (
+              <span className="cat-chip" title={t.category}>
+                <IconTag size={11} />{t.category}
+              </span>
+            )}
+            {running && <span className="flag flag-running">{tr('status.running')}</span>}
+            {t.favorite && <IconStar size={13} className="inline-star" />}
+          </div>
+          <div className="list-desc">{t.description || tr('common.noDescription')}</div>
+        </div>
+        <div className="list-actions" onClick={(e) => e.stopPropagation()}>
+          <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
+            <IconExternal size={14} /> {running ? tr('common.opened') : tr('common.open')}
+          </button>
+          <span className="list-tools">
+            <button
+              className={`card-tool pin ${t.pinned ? 'active' : ''}`}
+              onClick={() => handleTogglePin(t)}
+              title={t.pinned ? tr('common.unpin') : tr('common.pin')}
+            >
+              <IconPin size={15} />
+            </button>
+            <button className="card-tool" onClick={() => openEdit(t)} title={tr('common.edit')}><IconEdit size={15} /></button>
+            <button className="card-tool danger" onClick={() => handleDelete(t)} title={tr('common.delete')}><IconTrash size={15} /></button>
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      <div className="toolbar">
+        <div className="toolbar-spacer" />
+        <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
+          {searchOpen ? (
+            <>
+              <IconSearch size={18} />
+              <input
+                ref={searchRef}
+                className="search-input"
+                placeholder={tr('common.searchPlaceholder')}
+                onChange={(e) => search(e.target.value)}
+                onBlur={() => { if (!searchRef.current?.value) closeSearch(); }}
+              />
+              <button className="search-close" onClick={closeSearch} title={tr('common.closeSearch')}>
+                <IconClose size={16} />
+              </button>
+            </>
+          ) : (
+            <button className="icon-btn" onClick={openSearch} title={tr('common.search')}>
+              <IconSearch size={18} />
+            </button>
+          )}
+        </div>
+        <FavToggleButton
+          count={favorites.length}
+          open={favOpen}
+          onToggle={() => setFavOpen((v) => !v)}
+        />
+        <button
+          className={`icon-btn ${sortMode ? 'active-sort' : ''}`}
+          onClick={() => (sortMode ? exitSortMode() : setSortMode(true))}
+          title={sortMode ? tr('common.finishSort') : tr('common.reorder')}
+          disabled={active || filtered.length < 2}
+        >
+          <IconSort size={18} />
+        </button>
+        <div className="view-toggle" title={tr('common.toggleView')}>
+          <button className={view === 'card' ? 'active' : ''} onClick={() => toggleView('card')} title={tr('common.cardView')}><IconCardView size={17} /></button>
+          <button className={view === 'list' ? 'active' : ''} onClick={() => toggleView('list')} title={tr('common.listView')}><IconListView size={17} /></button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="empty">
+          <div className="empty-icon"><IconTools size={28} /></div>
+          <div className="empty-title">{tr('common.loading')}</div>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="empty">
+          <div className="empty-icon"><IconInbox size={28} /></div>
+          <div className="empty-title">{active ? tr('tools.emptySearchTitle') : tr('tools.emptyTitle')}</div>
+          <div className="empty-desc">
+            {active ? tr('tools.emptySearchDesc') : tr('tools.emptyDesc')}
+          </div>
+          {!active && <div className="empty-add-slot">{addTile}</div>}
+        </div>
+      ) : (
+        <>
+          {sortMode && (
+            <div className="sort-hint">
+              <IconGrip size={15} />
+              {tr('modules.sortHint')}
+            </div>
+          )}
+          {/* 收藏栏：工具栏按钮控制折叠，展开时固定在最上方 */}
+          {!active && favOpen && (
+            <FavoriteGroup
+              items={favorites}
+              view={view}
+              renderItem={(t) => (view === 'card' ? renderToolCard(t) : renderToolRow(t))}
+            />
+          )}
+
+          {/* 有分类时按分组展示（每组可折叠），否则平铺 */}
+          {hasAnyCategory(filtered) ? (
+            groups.map((g, gi) => {
+              const isCollapsed = collapsed[g.key];
+              const isLast = gi === groups.length - 1;
+              const gp = groupProps(g.key);
+              return (
+                <section
+                  className={`group ${sortMode ? 'group-sortable' : ''} ${
+                    gp.over ? 'group-drag-over' : ''
+                  }`}
+                  key={g.key}
+                >
+                  <button
+                    className="group-head"
+                    onClick={() => (sortMode ? undefined : toggleCollapse(g.key))}
+                    aria-expanded={!isCollapsed}
+                    draggable={gp.draggable}
+                    onDragStart={gp.onDragStart}
+                    onDragOver={gp.onDragOver}
+                    onDrop={gp.onDrop}
+                    onDragEnd={gp.onDragEnd}
+                    title={sortMode ? tr('modules.dragCategory') : undefined}
+                  >
+                    <IconChevronDown size={16} className={`group-chevron ${isCollapsed ? 'collapsed' : ''}`} />
+                    {g.uncategorized ? null : <IconTag size={16} className="group-icon" />}
+                    <span className="group-title">{g.label}</span>
+                    <span className="group-count">{g.items.length}</span>
+                  </button>
+                  {!isCollapsed && (
+                    <div className={view === 'card' ? 'grid' : 'list-view'}>
+                      {g.items.map((t) =>
+                        view === 'card' ? renderToolCard(t, g.key) : renderToolRow(t, g.key),
+                      )}
+                      {view === 'card' && !sortMode && g.key === lastExpandedKey && addTile}
+                    </div>
+                  )}
+                </section>
+              );
+            })
+          ) : (
+            <div className={view === 'card' ? 'grid' : 'list-view'}>
+              {groups[0]?.items.map((t) =>
+                view === 'card' ? renderToolCard(t, groups[0].key) : renderToolRow(t, groups[0].key),
+              )}
+              {view === 'card' && !sortMode && addTile}
+            </div>
+          )}
+
+          {/* 所有分组都折叠时的兜底入口（否则添加卡片会随分组一起消失） */}
+          {view === 'card' && !sortMode && lastExpandedKey === null && (
+            <div className="grid grid-add">{addTile}</div>
+          )}
+
+          {/* 列表模式：添加按钮置底 */}
+          {view === 'list' && addTile}
+        </>
+      )}
+
+      {showForm && (
+        <ToolForm
+          initial={editing ?? undefined}
+          existingCategories={[...new Set(tools.map((t) => t.category).filter(Boolean) as string[])]}
+          onClose={() => { setShowForm(false); setEditing(null); }}
+          onSaved={() => void load()}
+        />
+      )}
+
+      {openWithFor && (
+        <OpenWithModal
+          options={openWithFor.options}
+          onChoose={async (command) => {
+            await api.post(`/api/tools/${openWithFor.id}/open-with`, { openWith: command });
+            setOpenWithFor(null);
+          }}
+          onClose={() => setOpenWithFor(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function ToolForm({
+  initial,
+  existingCategories,
+  onClose,
+  onSaved,
+}: {
+  initial?: Tool;
+  existingCategories: string[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useI18n();
+  const [name, setName] = useState(initial?.name ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [type, setType] = useState<ToolType>(initial?.type ?? 'command');
+  const [pinned, setPinned] = useState(initial?.pinned ?? false);
+  const [favorite, setFavorite] = useState(initial?.favorite ?? false);
+  const [category, setCategory] = useState(initial?.category ?? '');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [startSteps, setStartSteps] = useState<Step[]>(
+    initial?.command?.start.steps.length
+      ? initial.command.start.steps.map((s) => ({ ...s }))
+      : [{ ...EMPTY_STEP }],
+  );
+  const [filePath, setFilePath] = useState(initial?.file?.path ?? '');
+  const [appId, setAppId] = useState(initial?.app?.appId ?? '');
+  const [displayName, setDisplayName] = useState(initial?.app?.displayName ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  // 记录上次「自动填充」的名称：若用户未改动，切换来源时跟随更新；改过则不再覆盖
+  const autoNameRef = useRef<string | null>(null);
+  const lastAutoDescRef = useRef<string | null>(null);
+
+  /** 从路径取末端名称（兼容 / 与 \，忽略结尾斜杠） */
+  const baseNameOf = (p: string): string => {
+    const trimmed = p.replace(/[\\/]+$/, '');
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || trimmed;
+  };
+
+  /**
+   * 自动填充名称与描述：
+   * - 名称：空值、或仍是上次自动填充值时，跟随新来源更新；用户手改过则不再覆盖
+   * - 描述：同上规则（避免覆盖用户手写内容）
+   * 注意：不能在 setState 的 updater 里改 ref（StrictMode 会双调用导致判断错乱），
+   * 因此用闭包中的当前值判断后再赋值。
+   */
+  const autoFillMeta = (value: string) => {
+    if (!value) return;
+    const curName = name;
+    if (!curName.trim() || curName === autoNameRef.current) {
+      setName(value);
+      autoNameRef.current = value;
+    }
+    // 描述独立判断：为空或是上次自动填的值时跟随，用户手写过则保留
+    if (!description.trim() || description === lastAutoDescRef.current) {
+      setDescription(value);
+      lastAutoDescRef.current = value;
+    }
+  };
+
+  const save = async () => {
+    if (!name.trim()) { setError(t('tools.nameRequired')); return; }
+    const payload: Record<string, unknown> = {
+      name,
+      description,
+      type,
+      pinned,
+      favorite,
+      category: category.trim() || undefined,
+    };
+    if (type === 'command') {
+      payload.command = {
+        start: { steps: startSteps.filter((s) => s.command.trim()) },
+        stop: initial?.command?.stop ?? { steps: [] },
+        healthChecks: initial?.command?.healthChecks ?? [],
+      };
+    } else if (type === 'file') {
+      if (!filePath.trim()) { setError(t('tools.pathRequired')); return; }
+      payload.file = { path: filePath };
+    } else if (type === 'app') {
+      if (!appId.trim()) { setError(t('tools.appRequired')); return; }
+      payload.app = { appId, displayName: displayName || undefined };
+    }
+    setSaving(true);
+    setError('');
+    try {
+      if (initial) await api.put(`/api/tools/${initial.id}`, payload);
+      else await api.post('/api/tools', payload);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateStep = (patch: Partial<Step>, i: number) =>
+    setStartSteps((st) => st.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const removeStep = (i: number) => setStartSteps((st) => st.filter((_, j) => j !== i));
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>{initial ? t('tools.formEdit', { name: initial.name }) : t('tools.formCreate')}</h3>
+          <button className="icon-btn" onClick={onClose} title={t('common.close')}><IconClose size={18} /></button>
+        </div>
+
+        <div className="form">
+          <div className="form-grid">
+            <div className="form-row">
+              <label>{t('modules.fieldName')}</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <div className="form-row">
+              <label>{t('tools.fieldType')}</label>
+              <select value={type} onChange={(e) => setType(e.target.value as ToolType)}>
+                <option value="command">{t('tools.typeCommandLong')}</option>
+                <option value="file">{t('tools.typeFileLong')}</option>
+                <option value="app">{t('tools.typeAppLong')}</option>
+              </select>
+            </div>
+          </div>
+          <div className="form-row">
+            <label>{t('modules.fieldDesc')}</label>
+            <AutoGrowTextarea
+              className="desc-input"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t('tools.descPlaceholder')}
+              minRows={2}
+              maxHeight={160}
+            />
+          </div>
+
+          <div className="form-section">
+            <div className="form-section-head"><div><span className="form-section-title">{t('modules.displaySection')}</span><span className="form-section-hint">{t('tools.displayHint')}</span></div></div>
+            <div className="toggle-grid">
+              <ToggleRow icon="pin" title={t('modules.pinTitle')} desc={t('modules.pinDesc')} checked={pinned} onChange={setPinned} />
+              <ToggleRow icon="star" title={t('modules.favTitle')} desc={t('tools.favDesc')} checked={favorite} onChange={setFavorite} accent="warning" />
+            </div>
+            <CategoryInput value={category} onChange={setCategory} existing={existingCategories} />
+          </div>
+
+          {type === 'command' && (
+            <PipelineEditor
+              title={t('modules.startPipeline')}
+              hint={t('tools.startPipelineHint')}
+              steps={startSteps}
+              onChange={updateStep}
+              onRemove={removeStep}
+              onAdd={() => setStartSteps((st) => [...st, { ...EMPTY_STEP }])}
+            />
+          )}
+
+          {type === 'file' && (
+            <div className="form-section">
+              <div className="form-section-head"><div><span className="form-section-title">{t('tools.fileSection')}</span><span className="form-section-hint">{t('tools.fileHint')}</span></div></div>
+              <PathPickerInput
+                value={filePath}
+                onChange={(p) => {
+                  setFilePath(p);
+                  if (p.trim()) autoFillMeta(baseNameOf(p));
+                }}
+                kinds={['folder', 'file']}
+                placeholder={t('tools.filePlaceholder')}
+              />
+            </div>
+          )}
+
+          {type === 'app' && (
+            <div className="form-section">
+              <div className="form-section-head"><div><span className="form-section-title">{t('tools.appSection')}</span><span className="form-section-hint">{t('tools.appHint')}</span></div></div>
+              <div className="form-row">
+                <label>{t('tools.appField')}</label>
+                <div className="field-with-action">
+                  <input
+                    value={appId}
+                    onChange={(e) => setAppId(e.target.value)}
+                    placeholder={appIdPlaceholder()}
+                  />
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => setPickerOpen(true)}
+                  >
+                    <IconTools size={14} /> {t('tools.chooseApp')}
+                  </button>
+                </div>
+                {appId && <div className="field-hint">{appId}</div>}
+              </div>
+              <div className="form-row">
+                <label>{t('tools.displayName')}</label>
+                <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t('tools.displayNamePlaceholder')} />
+              </div>
+            </div>
+          )}
+
+          {error && <div className="form-error">{error}</div>}
+        </div>
+
+        {pickerOpen && (
+          <AppPicker
+            onPick={(app) => {
+              setAppId(app.appId);
+              if (!displayName.trim()) setDisplayName(app.name);
+              autoFillMeta(app.name);
+              setPickerOpen(false);
+            }}
+            onClose={() => setPickerOpen(false)}
+          />
+        )}
+
+        <div className="modal-footer">
+          <button className="btn secondary" onClick={onClose}>{t('common.cancel')}</button>
+          <button className="btn" onClick={save} disabled={saving}>{saving ? t('common.saving') : t('common.save')}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OpenWithModal({
+  options,
+  onChoose,
+  onClose,
+}: {
+  options: { label: string; command: string }[];
+  onChoose: (command: string) => void;
+  onClose: () => void;
+}) {
+  const [custom, setCustom] = useState('');
+  const { t } = useI18n();
+  return (
+    <div className="modal-overlay">
+      <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>{t('tools.openWithTitle')}</h3>
+          <button className="icon-btn" onClick={onClose} title={t('common.close')}><IconClose size={18} /></button>
+        </div>
+        <div className="form">
+          {options.map((o) => (
+            <button key={o.command} className="btn secondary" onClick={() => onChoose(o.command)}>{o.label}</button>
+          ))}
+          <div className="form-row">
+            <label>{t('tools.openWithCustom')}</label>
+            <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={t('tools.openWithPlaceholder')} />
+          </div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn secondary" onClick={onClose}>{t('common.cancel')}</button>
+          <button className="btn" onClick={() => custom.trim() && onChoose(custom.trim())}>{t('tools.useThis')}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

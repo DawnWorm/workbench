@@ -1,0 +1,149 @@
+import Fastify from 'fastify';
+import path from 'node:path';
+import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
+import { loadConfig } from './config.js';
+import { AppError } from './errors.js';
+import { Store } from './store/store.js';
+import { ModuleService } from './services/module.service.js';
+import { ToolService } from './services/tool.service.js';
+import { ToolExecutor } from './services/tool.executor.js';
+import { SettingsService } from './services/settings.service.js';
+import { AgentService } from './services/agent.service.js';
+import { AgentSessionHistoryService } from './services/agent-session.service.js';
+import { AgentDetector } from './agents/detector.js';
+import { AgentOptionsService } from './agents/options.js';
+import { SessionManager } from './agents/session/session.manager.js';
+import { ProcessManager } from './engine/process.manager.js';
+import { LocalSearchProvider } from './search/search.service.js';
+import { createPlatformAdapter } from './platform/index.js';
+import { registerModuleRoutes } from './routes/module.routes.js';
+import { registerToolRoutes } from './routes/tool.routes.js';
+import { registerMiscRoutes } from './routes/misc.routes.js';
+import { registerPickerRoutes } from './routes/picker.routes.js';
+import { registerAgentRoutes } from './routes/agent.routes.js';
+import type { ModuleStatus } from '@workbeach/shared';
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+
+  const app = Fastify({
+    logger: {
+      level: config.logLevel,
+      // 结构化 JSON 日志
+      formatters: {
+        level: (label) => ({ level: label }),
+      },
+    },
+  });
+
+  // CORS：显式来源
+  await app.register(cors, {
+    origin: config.corsOrigins,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  });
+
+  await app.register(websocket);
+
+  // 依赖组装（手动注入，无框架魔法）
+  const store = new Store(config.dataDir);
+  const platform = createPlatformAdapter();
+  const moduleService = new ModuleService(store);
+  const toolService = new ToolService(store);
+  const toolExecutor = new ToolExecutor(platform);
+  const settingsService = new SettingsService(store);
+  const processManager = new ProcessManager(platform, path.join(config.dataDir, 'logs'));
+  const searchProvider = new LocalSearchProvider();
+
+  // 智能体：探测 → 选项 → 会话
+  const agentDetector = new AgentDetector();
+  const agentOptions = new AgentOptionsService(agentDetector);
+  const agentSessions = new SessionManager();
+  const agentHistory = new AgentSessionHistoryService(store, config.dataDir);
+  const agentService = new AgentService(store, agentDetector, agentOptions, agentSessions, agentHistory);
+
+  // 全局错误处理：统一 JSON 错误结构，不泄露堆栈
+  app.setErrorHandler((error, req, reply) => {
+    if (error instanceof AppError) {
+      reply.status(error.statusCode).send({
+        code: error.code,
+        message: error.message,
+        details: error.details,
+      });
+      return;
+    }
+    // Fastify 校验错误
+    if ((error as { validation?: unknown }).validation) {
+      reply.status(400).send({
+        code: 'VALIDATION_ERROR',
+        message: 'sys:validationFailed',
+        details: (error as { validation?: unknown }).validation,
+      });
+      return;
+    }
+    // Fastify 自带的客户端错误（如空 JSON body → 400）保留原始状态码
+    const fastifyErr = error as { statusCode?: number; code?: string };
+    if (fastifyErr.statusCode && fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 500) {
+      reply.status(fastifyErr.statusCode).send({
+        code: fastifyErr.code ?? 'BAD_REQUEST',
+        message: (error as Error).message,
+      });
+      return;
+    }
+    req.log.error({ err: error }, 'unhandled error');
+    reply.status(500).send({ code: 'INTERNAL_ERROR', message: 'sys:internalError' });
+  });
+
+  // 路由
+  registerModuleRoutes(app, moduleService, processManager);
+  registerToolRoutes(app, toolService, toolExecutor);
+  registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform);
+  registerPickerRoutes(app, platform);
+  registerAgentRoutes(app, agentService, agentHistory, store);
+
+  // WebSocket：状态推送
+  app.register(async (wsApp) => {
+    wsApp.get('/ws', { websocket: true }, (socket) => {
+      socket.send(JSON.stringify({ type: 'hello', payload: { serverTime: Date.now() } }));
+
+      // 连接建立时推送所有模块当前状态，确保新开页面/重连后绿点正确
+      for (const mod of moduleService.list()) {
+        socket.send(JSON.stringify({ type: 'status', payload: processManager.getStatus(mod.id) }));
+      }
+
+      const onStatus = (status: ModuleStatus) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'status', payload: status }));
+        }
+      };
+      processManager.on('status', onStatus);
+      socket.on('close', () => {
+        processManager.off('status', onStatus);
+      });
+    });
+  });
+
+  // 优雅停机
+  const shutdown = async (signal: string) => {
+    app.log.info({ signal }, 'graceful shutdown');
+    // 先终止所有智能体会话进程，避免留下僵尸
+    agentSessions.cancelAll();
+    await app.close();
+    store.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+  await app.listen({ host: config.host, port: config.port });
+  app.log.info({ host: config.host, port: config.port, platform: process.platform }, 'server started');
+
+  // 启动后探测已配置健康检查的模块状态
+  void processManager.probeAll(moduleService.list());
+}
+
+main().catch((err) => {
+  // 快速失败：启动失败直接退出并打印
+  console.error('[fatal] 启动失败:', err);
+  process.exit(1);
+});
