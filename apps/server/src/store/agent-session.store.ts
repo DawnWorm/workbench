@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import type { AgentChatEvent } from '@workbeach/shared';
+import type { AgentChatEvent } from '@workbench/shared';
 
 /**
  * 历史会话落盘（方案 §8.2）：主库只存索引，每个会话一个独立 SQLite 文件。

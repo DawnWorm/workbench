@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ParamInject, Runtime, ToolParam } from '@workbeach/shared';
+import type { ParamInject, Runtime, ToolParam } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { IconPlus, IconTrash } from '../Icons';

@@ -1,5 +1,5 @@
 [project]
-name = "workbeach"
+name = "workbench"
 version = "0.1.0"
 description = "我的工作台：通用服务/应用启动器 + 工具面板门户（Python 工具链）"
 requires-python = ">=3.11"

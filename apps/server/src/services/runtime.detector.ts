@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { RuntimeKind } from '@workbeach/shared';
+import type { RuntimeKind } from '@workbench/shared';
 
 const execFileP = promisify(execFile);
 
@@ -306,5 +306,5 @@ export function assertInterpreterExists(p: string): void {
 
 /** 供设置页展示：本机常见数据目录，用于路径输入的占位提示 */
 export function defaultDataDir(): string {
-  return path.join(os.homedir(), '.workbeach');
+  return path.join(os.homedir(), '.workbench');
 }

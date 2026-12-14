@@ -1,11 +1,18 @@
 import { execFile, exec } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ResolvedRuntime, Step } from '@workbeach/shared';
+import type { ResolvedRuntime, Step } from '@workbench/shared';
 import { buildLanguageArgs, type PlatformAdapter, type InstalledApp } from './adapter.js';
 import { which } from '../services/runtime.detector.js';
 
 const execFileP = promisify(execFile);
 const execP = promisify(exec);
+
+/**
+ * 中文 Windows 下 PowerShell 5.1 重定向输出默认是 GBK（代码页 936），
+ * Node 按 UTF-8 解码会把中文名解成 U+FFFD 替换符（界面显示为 ♥/◆ 乱码）。
+ * 所有需要返回文本给 Node 的 PowerShell 调用，脚本开头必须强制 UTF-8 输出。
+ */
+const PS_UTF8 = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8';
 
 /** Windows 平台适配 */
 export class WinAdapter implements PlatformAdapter {
@@ -35,7 +42,7 @@ export class WinAdapter implements PlatformAdapter {
   async listOpenWithOptions(path: string): Promise<{ label: string; command: string }[]> {
     try {
       const { stdout } = await execP(
-        `powershell -NoProfile -Command "Get-Content 'HKLM:\\SOFTWARE\\Classes\\' -ErrorAction SilentlyContinue | Out-Null; (Get-ItemProperty 'HKLM:\\SOFTWARE\\Classes\\Applications\\*' -ErrorAction SilentlyContinue) | ForEach-Object { $_.PSChildName } | Select-Object -First 20"`,
+        `powershell -NoProfile -Command "${PS_UTF8}; (Get-ItemProperty 'HKLM:\\SOFTWARE\\Classes\\Applications\\*' -ErrorAction SilentlyContinue) | ForEach-Object { $_.PSChildName } | Select-Object -First 20"`,
       );
       return stdout
         .split('\n')
@@ -50,8 +57,8 @@ export class WinAdapter implements PlatformAdapter {
   async pickPath(kind: 'file' | 'folder'): Promise<{ canceled: boolean; paths: string[] }> {
     const script =
       kind === 'folder'
-        ? `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`
-        : `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '选择文件'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }`;
+        ? `${PS_UTF8}; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`
+        : `${PS_UTF8}; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '选择文件'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }`;
     try {
       const { stdout } = await execFileP(
         'powershell',
@@ -76,6 +83,7 @@ export class WinAdapter implements PlatformAdapter {
    */
   async listInstalledApps(): Promise<InstalledApp[]> {
     const script = `
+${PS_UTF8}
 $ErrorActionPreference='SilentlyContinue'
 $shell = New-Object -ComObject WScript.Shell
 $roots = @(

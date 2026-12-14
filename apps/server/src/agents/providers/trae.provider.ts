@@ -3,7 +3,7 @@ import type {
   AgentModelList,
   AgentModelOption,
   AgentTurnRequest,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { CodexCompatibleProvider } from '../base/codex-compatible.base.js';
 import { runProbeCommand } from '../base/exec.resolver.js';
 import { arr, obj, str, type AgentPermissionDefinition, type Json, type OptionsContext } from '../types.js';

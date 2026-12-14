@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ModuleStatus, WsEvent } from '@workbeach/shared';
+import type { ModuleStatus, WsEvent } from '@workbench/shared';
 
 /** WebSocket 状态订阅：心跳 + 断线重连 */
 export function useModuleStatuses(): Record<string, ModuleStatus> {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Settings, UILanguage } from '@workbeach/shared';
+import type { Settings, UILanguage } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../theme/ThemeContext';

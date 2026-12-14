@@ -1,5 +1,5 @@
 @echo off
-REM WorkBeach 重启脚本（Windows 入口）
+REM WorkBench 重启脚本（Windows 入口）
 chcp 65001 >nul
 setlocal
 

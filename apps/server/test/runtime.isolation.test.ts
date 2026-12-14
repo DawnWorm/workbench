@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { ResolvedRuntime, Settings, Step, Tool } from '@workbeach/shared';
+import type { ResolvedRuntime, Settings, Step, Tool } from '@workbench/shared';
 import { resolveForTool, resolveRuntime } from '../src/services/runtime.resolver.js';
 import { validateParamValues } from '../src/services/param.validator.js';
 import { buildLanguageArgs } from '../src/platform/adapter.js';

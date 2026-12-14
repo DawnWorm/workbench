@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { RuntimeKind, RuntimeSettings, Settings, Tool } from '@workbeach/shared';
+import type { RuntimeKind, RuntimeSettings, Settings, Tool } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { CollapsibleField, EnvEditor } from '../runtime/fields';

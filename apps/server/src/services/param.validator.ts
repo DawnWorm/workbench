@@ -1,4 +1,4 @@
-import type { ToolParam } from '@workbeach/shared';
+import type { ToolParam } from '@workbench/shared';
 import { ValidationError } from '../errors.js';
 
 /** 保存工具时对参数定义做校验，避免非法变量名/枚举污染执行链 */

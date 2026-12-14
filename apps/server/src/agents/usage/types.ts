@@ -1,4 +1,4 @@
-import type { AgentUsage } from '@workbeach/shared';
+import type { AgentUsage } from '@workbench/shared';
 
 /** 一轮用量的明细行（写主库 agent_usage） */
 export interface UsageRow {

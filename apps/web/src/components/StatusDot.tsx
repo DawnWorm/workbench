@@ -1,4 +1,4 @@
-import type { RuntimeStatus } from '@workbeach/shared';
+import type { RuntimeStatus } from '@workbench/shared';
 import { useI18n } from '../i18n';
 
 /** 状态 → 文案 key（渲染时解析，避免模块级硬编码） */

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { RuntimeKind } from '@workbeach/shared';
+import type { RuntimeKind } from '@workbench/shared';
 import type { ToolService } from '../services/tool.service.js';
 import type { ToolExecutor } from '../services/tool.executor.js';
 import type { RuntimeSyncSelections, ToolInput } from '../services/tool.service.js';

@@ -1,4 +1,4 @@
-import type { Pipeline, Runtime, Step } from '@workbeach/shared';
+import type { Pipeline, Runtime, Step } from '@workbench/shared';
 import { ValidationError } from '../errors.js';
 
 /**

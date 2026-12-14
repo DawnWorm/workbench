@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { RuntimeKind } from '@workbeach/shared';
+import type { RuntimeKind } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 

@@ -1,5 +1,5 @@
 {
-  "name": "workbeach",
+  "name": "workbench",
   "version": "0.1.0",
   "private": true,
   "description": "我的工作台：通用服务/应用启动器 + 工具面板门户",
@@ -9,8 +9,8 @@
   },
   "scripts": {
     "dev": "bash scripts/run-dev.sh pnpm --parallel --filter \"./apps/**\" dev",
-    "dev:server": "bash scripts/run-dev.sh pnpm --filter @workbeach/server dev",
-    "dev:web": "bash scripts/run-dev.sh pnpm --filter @workbeach/web dev",
+    "dev:server": "bash scripts/run-dev.sh pnpm --filter @workbench/server dev",
+    "dev:web": "bash scripts/run-dev.sh pnpm --filter @workbench/web dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "bootstrap": "bash scripts/bootstrap.sh",

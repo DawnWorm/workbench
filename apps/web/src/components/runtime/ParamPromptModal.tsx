@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ToolParam } from '@workbeach/shared';
+import type { ToolParam } from '@workbench/shared';
 import { useI18n } from '../../i18n';
 import { IconClose } from '../Icons';
 

@@ -1,7 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Pipeline, ResolvedRuntime, Settings, Step } from '@workbeach/shared';
+import type { Pipeline, ResolvedRuntime, Settings, Step } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { applyStepVariant } from './step.variant.js';
 import { resolveRuntime } from '../services/runtime.resolver.js';

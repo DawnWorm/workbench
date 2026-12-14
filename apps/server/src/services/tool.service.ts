@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import type { ResolvedRuntime, Runtime, Step, Tool, ToolParam, ToolRuntimeOverride } from '@workbeach/shared';
+import type { ResolvedRuntime, Runtime, Step, Tool, ToolParam, ToolRuntimeOverride } from '@workbench/shared';
 import { Store } from '../store/store.js';
 import { NotFoundError, ValidationError } from '../errors.js';
 import type { SettingsService } from './settings.service.js';

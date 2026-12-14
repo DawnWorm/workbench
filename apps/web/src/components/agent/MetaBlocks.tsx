@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgentUsage } from '@workbeach/shared';
+import type { AgentUsage } from '@workbench/shared';
 import type { ChatItem } from '../../agent/chatModel';
 import { useI18n } from '../../i18n';
 import { TypewriterMarkdown } from './TypewriterMarkdown';

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WorkBeach 启动脚本（macOS / Linux）
+# WorkBench 启动脚本（macOS / Linux）
 # 用法：bash scripts/start.sh [--foreground]
 #   --foreground  前台运行（日志直接输出到终端，Ctrl+C 退出）
 #   默认：后台运行，日志写入 .run/*.log，PID 写入 .run/*.pid
@@ -28,7 +28,7 @@ err()  { printf '\033[31m[start]\033[0m %s\n' "$*" >&2; }
 # ---- Node 环境：按 .nvmrc 锁定版本，使用其全路径 ----
 # shellcheck source=lib/node-env.sh
 . "$ROOT/scripts/lib/node-env.sh"
-workbeach_use_node "$ROOT" || exit 1
+workbench_use_node "$ROOT" || exit 1
 
 if ! command -v pnpm >/dev/null 2>&1; then
   err "未找到 pnpm，请先执行：npm i -g pnpm"
@@ -41,7 +41,7 @@ if [ ! -d "$ROOT/node_modules" ]; then
 fi
 
 # ---- 原生模块 ABI 预检（与当前 Node 是否匹配）----
-workbeach_verify_native_modules "$ROOT" || exit 1
+workbench_verify_native_modules "$ROOT" || exit 1
 
 # ---- 端口预检（避免重复启动）----
 port_in_use() {

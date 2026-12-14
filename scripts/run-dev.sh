@@ -14,7 +14,7 @@ cd "$ROOT"
 
 # shellcheck source=lib/node-env.sh
 . "$ROOT/scripts/lib/node-env.sh"
-workbeach_use_node "$ROOT" || exit 1
-workbeach_verify_native_modules "$ROOT" || exit 1
+workbench_use_node "$ROOT" || exit 1
+workbench_verify_native_modules "$ROOT" || exit 1
 
 exec "$@"

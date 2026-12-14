@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import type { AgentChatEvent, AgentId, AgentUsage } from '@workbeach/shared';
+import type { AgentChatEvent, AgentId, AgentUsage } from '@workbench/shared';
 import type { AgentProvider, SpawnSpec } from '../types.js';
 import { createStreamState } from '../types.js';
 

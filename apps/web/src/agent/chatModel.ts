@@ -1,4 +1,4 @@
-import type { AgentChatEvent, AgentImage, AgentUsage, ToolKind } from '@workbeach/shared';
+import type { AgentChatEvent, AgentImage, AgentUsage, ToolKind } from '@workbench/shared';
 
 /**
  * 聊天区状态模型：把统一事件折叠成可渲染的块。

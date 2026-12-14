@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Settings, Tool, ToolParam, ToolType, Step } from '@workbeach/shared';
+import type { Settings, Tool, ToolParam, ToolType, Step } from '@workbench/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
 import { useToolRunning } from '../api/useToolRunning';

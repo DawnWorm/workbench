@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WorkBeach 停止脚本（macOS / Linux）
+# WorkBench 停止脚本（macOS / Linux）
 # 用法：bash scripts/stop.sh
 
 set -uo pipefail
@@ -15,7 +15,7 @@ WEB_PID_FILE="$RUN_DIR/web.pid"
 if [ -f "$ROOT/scripts/lib/node-env.sh" ]; then
   # shellcheck source=lib/node-env.sh
   . "$ROOT/scripts/lib/node-env.sh"
-  workbeach_use_node "$ROOT" || true
+  workbench_use_node "$ROOT" || true
 fi
 
 info() { printf '\033[36m[stop]\033[0m %s\n' "$*"; }

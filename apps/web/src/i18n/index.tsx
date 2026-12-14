@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { Settings, UILanguage } from '@workbeach/shared';
+import type { Settings, UILanguage } from '@workbench/shared';
 import { zh, type Messages } from './zh';
 import { en } from './en';
 

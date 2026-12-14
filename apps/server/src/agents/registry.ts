@@ -1,4 +1,4 @@
-import type { AgentId } from '@workbeach/shared';
+import type { AgentId } from '@workbench/shared';
 import type { AgentProvider } from './types.js';
 import { ClaudeProvider } from './providers/claude.provider.js';
 import { WorkbuddyCodeProvider } from './providers/workbuddy-code.provider.js';

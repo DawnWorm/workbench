@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentModelList, AgentModelOption } from '@workbeach/shared';
+import type { AgentCapabilities, AgentModelList, AgentModelOption } from '@workbench/shared';
 import { CodexCompatibleProvider } from '../base/codex-compatible.base.js';
 import { runProbeCommand } from '../base/exec.resolver.js';
 import type { AgentPermissionDefinition, OptionsContext } from '../types.js';

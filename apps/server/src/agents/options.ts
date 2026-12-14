@@ -1,4 +1,4 @@
-import type { AgentOptionsPayload, AgentPermissionOption } from '@workbeach/shared';
+import type { AgentOptionsPayload, AgentPermissionOption } from '@workbench/shared';
 import type { AgentDetector } from './detector.js';
 import { getProvider } from './registry.js';
 

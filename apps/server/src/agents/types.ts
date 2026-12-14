@@ -7,7 +7,7 @@ import type {
   AgentPerAgentSettings,
   AgentPermissionOption,
   AgentTurnRequest,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 
 export type PlatformName = 'mac' | 'win' | 'linux';
 

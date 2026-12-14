@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Module, Tool, Settings, AgentUsageSummary, AgentSessionSummary } from '@workbeach/shared';
+import type { Module, Tool, Settings, AgentUsageSummary, AgentSessionSummary } from '@workbench/shared';
 import type { UsageRow } from '../agents/usage/types.js';
 
 /**

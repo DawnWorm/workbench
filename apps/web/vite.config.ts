@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@workbeach/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
+      '@workbench/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
     },
   },
   server: {

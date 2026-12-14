@@ -7,7 +7,7 @@ import type {
   AgentId,
   AgentModelList,
   AgentTurnRequest,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { resolveBinary, runProbeCommand } from './exec.resolver.js';
 import type {
   AgentPermissionDefinition,

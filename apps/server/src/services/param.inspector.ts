@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ToolParam } from '@workbeach/shared';
+import type { ToolParam } from '@workbench/shared';
 import { ValidationError } from '../errors.js';
 import { inspectJavaConfig, inspectNodeConfig, inspectPythonAst } from './param.static.js';
 

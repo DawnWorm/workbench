@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
-import type { ResolvedRuntime, Step } from '@workbeach/shared';
+import type { ResolvedRuntime, Step } from '@workbench/shared';
 
 /**
  * 平台适配接口：所有「调用操作系统」的动作收敛于此，三平台各一实现。

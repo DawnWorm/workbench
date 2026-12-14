@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ToolParam } from '@workbeach/shared';
+import type { ToolParam } from '@workbench/shared';
 import { detectInterpreter } from './runtime.detector.js';
 
 const execFileP = promisify(execFile);

@@ -1,4 +1,4 @@
-import type { ApiError } from '@workbeach/shared';
+import type { ApiError } from '@workbench/shared';
 import { gt, translateSys } from '../i18n';
 
 const BASE = import.meta.env.VITE_API_BASE ?? '';

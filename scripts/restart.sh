@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WorkBeach 重启脚本（macOS / Linux）
+# WorkBench 重启脚本（macOS / Linux）
 # 用法：bash scripts/restart.sh [--foreground]
 #   等价于 stop.sh 后再 start.sh；会等待端口释放再启动
 
@@ -15,7 +15,7 @@ err()  { printf '\033[31m[restart]\033[0m %s\n' "$*" >&2; }
 if [ -f "$ROOT/scripts/lib/node-env.sh" ]; then
   # shellcheck source=lib/node-env.sh
   . "$ROOT/scripts/lib/node-env.sh"
-  workbeach_use_node "$ROOT" || true
+  workbench_use_node "$ROOT" || true
 fi
 
 # ---- 1. 停止 ----

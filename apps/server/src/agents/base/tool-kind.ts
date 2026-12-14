@@ -1,4 +1,4 @@
-import type { AgentImage, ToolKind } from '@workbeach/shared';
+import type { AgentImage, ToolKind } from '@workbench/shared';
 
 /** 把各家工具名归一化为展示大类（只影响图标与模板，不影响语义） */
 export function toolKindFor(name: string): ToolKind {

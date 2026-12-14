@@ -4,8 +4,8 @@ import type { SearchProvider } from '../search/search.service.js';
 import type { ModuleService } from '../services/module.service.js';
 import type { ToolService } from '../services/tool.service.js';
 import type { PlatformAdapter } from '../platform/adapter.js';
-import type { Settings } from '@workbeach/shared';
-import type { ReorderPayload } from '@workbeach/shared';
+import type { Settings } from '@workbench/shared';
+import type { ReorderPayload } from '@workbench/shared';
 
 export function registerMiscRoutes(
   app: FastifyInstance,

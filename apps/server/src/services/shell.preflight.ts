@@ -1,4 +1,4 @@
-import type { Step } from '@workbeach/shared';
+import type { Step } from '@workbench/shared';
 import { which } from './runtime.detector.js';
 
 const BASH_SHELLS = new Set(['bash', 'zsh', 'sh']);

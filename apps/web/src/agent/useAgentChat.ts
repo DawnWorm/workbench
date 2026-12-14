@@ -7,7 +7,7 @@ import type {
   AgentTurnRequest,
   AgentUsage,
   AgentWsServerMessage,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { agentsApi } from '../api/agents';
 import { gt, translateSys } from '../i18n';
 import { applyEvent, finalizeStreaming, pendingItem, userItem, type ChatItem } from './chatModel';

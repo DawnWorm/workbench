@@ -1,4 +1,4 @@
-import type { AgentAvailability, AgentId } from '@workbeach/shared';
+import type { AgentAvailability, AgentId } from '@workbench/shared';
 import type { AgentProvider, PlatformName } from './types.js';
 import { toPlatformName } from './base/exec.resolver.js';
 import { getProvider, listProviders } from './registry.js';

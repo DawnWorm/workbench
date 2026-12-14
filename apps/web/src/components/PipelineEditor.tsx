@@ -1,4 +1,4 @@
-import type { JavaEntryKind, RuntimeKind, Step } from '@workbeach/shared';
+import type { JavaEntryKind, RuntimeKind, Step } from '@workbench/shared';
 import { useI18n } from '../i18n';
 import { PathPickerInput } from './PathPickerInput';
 import { AutoGrowTextarea } from './AutoGrowTextarea';

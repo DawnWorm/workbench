@@ -1,12 +1,83 @@
-import { execFile } from 'node:child_process';
+import { execFile, exec } from 'node:child_process';
 import net from 'node:net';
+import path from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
-import type { Module, ModuleStatus, RuntimeStatus, HealthCheck } from '@workbeach/shared';
+import type { Module, ModuleStatus, RuntimeStatus, HealthCheck } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner } from './pipeline.runner.js';
+import { which } from '../services/runtime.detector.js';
 
 const execFileP = promisify(execFile);
+const execP = promisify(exec);
+
+let bashCache: string | null | undefined;
+
+/** 探测 Git Bash：命中即返回真实路径，避免误用 WSL 的 bash 存根 */
+async function findBash(): Promise<string | null> {
+  if (process.platform !== 'win32') return 'bash';
+  if (bashCache !== undefined) return bashCache;
+  const exists = async (p: string) => {
+    try { await access(p); return true; } catch { return false; }
+  };
+
+  // 1) PATH 上的 bash 中挑 Git Bash（跳过 WSL 存根所在的 WindowsApps/System32）
+  try {
+    const { stdout } = await execP('where bash');
+    const line = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      .find((l) => /git/i.test(l) && !/WindowsApps|System32/i.test(l));
+    if (line) { bashCache = line; return bashCache; }
+  } catch { /* ignore */ }
+
+  // 2) Git for Windows 注册表 InstallPath
+  try {
+    const { stdout } = await execP('reg query HKLM\\SOFTWARE\\GitForWindows /v InstallPath');
+    const m = stdout.match(/InstallPath\s+REG_SZ\s+(.+)/i);
+    const p = m ? path.join(m[1].trim(), 'bin', 'bash.exe') : '';
+    if (p && await exists(p)) { bashCache = p; return bashCache; }
+  } catch { /* ignore */ }
+
+  // 3) 常见安装位置
+  for (const p of ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe']) {
+    if (existsSync(p)) { bashCache = p; return bashCache; }
+  }
+
+  // 4) where git 的兄弟目录（Git for Windows 布局：cmd\git.exe → ..\bin\bash.exe）
+  try {
+    const { stdout } = await execP('where git');
+    for (const g of stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+      const cand = path.join(path.dirname(g), '..', 'bin', 'bash.exe');
+      if (await exists(cand)) { bashCache = cand; return bashCache; }
+    }
+  } catch { /* ignore */ }
+
+  // 5) WorkBuddy 内置便携 Git（node 运行时同级目录与安装目录 vendor）
+  const candidates: string[] = [];
+  const binariesDir = path.resolve(path.dirname(process.execPath), '..', '..');
+  candidates.push(path.join(binariesDir, 'PortableGit', 'bin', 'bash.exe'));
+  candidates.push(path.join(binariesDir, 'PortableGit', 'usr', 'bin', 'bash.exe'));
+  const scanDirs = [
+    path.join(binariesDir, 'PortableGit', 'versions'),
+    path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'WorkBuddy', 'versions'),
+  ];
+  for (const dir of scanDirs) {
+    try {
+      for (const v of readdirSync(dir)) {
+        candidates.push(path.join(dir, v, 'bin', 'bash.exe'));
+        candidates.push(path.join(dir, v, 'usr', 'bin', 'bash.exe'));
+        candidates.push(path.join(dir, v, 'resources', 'vendor', 'PortableGit', 'usr', 'bin', 'bash.exe'));
+      }
+    } catch { /* 目录不存在则跳过 */ }
+  }
+  for (const c of candidates) {
+    if (await exists(c)) { bashCache = c; return bashCache; }
+  }
+
+  bashCache = null;
+  return null;
+}
 
 /** 单次健康检查结果 */
 export interface CheckResult {
@@ -27,7 +98,7 @@ export class ProcessManager extends EventEmitter {
   constructor(
     private readonly adapter: PlatformAdapter,
     logDir?: string,
-    private readonly settings?: { get: () => import('@workbeach/shared').Settings },
+    private readonly settings?: { get: () => import('@workbench/shared').Settings },
   ) {
     super();
     this.runner = new PipelineRunner(adapter, logDir);
@@ -98,20 +169,47 @@ export class ProcessManager extends EventEmitter {
   /** 开始后台健康监测 */
   startMonitoring(mod: Module): void {
     this.stopMonitoring(mod.id);
+    // 状态稳定化：偶发的单轮检查失败（网络抖动/慢响应）不应反复翻转状态。
+    // 规则：从未就绪 → 保持启动中；已就绪后连续 2 轮失败 → 判异常；
+    //      偶发单轮失败 → 维持运行状态；检查未结束时跳过本轮，避免慢检查堆积。
+    let failStreak = 0;
+    let everHealthy = false;
+    let busy = false;
     const tick = async () => {
-      const checks = await this.runChecks(mod.healthChecks);
-      const prev = this.statuses.get(mod.id);
-      const allHealthy = checks.length > 0 && checks.every((c) => c.healthy);
-      const nextStatus: RuntimeStatus = allHealthy ? 'running' : prev?.status === 'running' ? 'error' : 'starting';
-      const status: ModuleStatus = {
-        moduleId: mod.id,
-        status: nextStatus,
-        checks,
-        currentStep: prev?.currentStep,
-        error: prev?.error,
-      };
-      this.statuses.set(mod.id, status);
-      this.emit('status', status);
+      if (busy) return;
+      busy = true;
+      try {
+        const checks = await this.runChecks(mod.healthChecks);
+        const prev = this.statuses.get(mod.id);
+        const allHealthy = checks.length > 0 && checks.every((c) => c.healthy);
+        if (allHealthy) {
+          failStreak = 0;
+          everHealthy = true;
+        } else {
+          failStreak += 1;
+        }
+        let nextStatus: RuntimeStatus;
+        if (allHealthy) {
+          nextStatus = 'running';
+        } else if (!everHealthy || prev?.status === 'starting') {
+          nextStatus = 'starting';
+        } else if (failStreak >= 2) {
+          nextStatus = 'error';
+        } else {
+          nextStatus = 'running';
+        }
+        const status: ModuleStatus = {
+          moduleId: mod.id,
+          status: nextStatus,
+          checks,
+          currentStep: prev?.currentStep,
+          error: prev?.error,
+        };
+        this.statuses.set(mod.id, status);
+        this.emit('status', status);
+      } finally {
+        busy = false;
+      }
     };
     void tick();
     const timer = setInterval(tick, this.pickInterval(mod.healthChecks));
@@ -166,8 +264,27 @@ export class ProcessManager extends EventEmitter {
           socket.connect(port, host || '127.0.0.1');
         });
       }
-      // script
-      await execFileP(c.target, { timeout: c.timeout * 1000, shell: true });
+      // script：支持本地脚本文件与内联命令，退出码 0 = 健康
+      // 按扩展名选解释器，与启动/停止流水线的 script-file 行为一致：
+      //   .ps1 → powershell -File；.sh → bash；其余（.bat/.cmd/.exe/内联命令）→ shell
+      const target = c.target.trim();
+      const lower = target.toLowerCase();
+      if (lower.endsWith('.ps1')) {
+        const ps = which('pwsh') ?? 'powershell';
+        await execFileP(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', target], {
+          timeout: c.timeout * 1000,
+        });
+        return true;
+      }
+      if (lower.endsWith('.sh')) {
+        // Windows 下 PATH 上的 bash 往往是 WSL 存根（不认 C:/ 路径，报 127），
+        // 必须显式解析 Git Bash；解析不到则视为不健康
+        const bash = await findBash();
+        if (!bash) return false;
+        await execFileP(bash, [target], { timeout: c.timeout * 1000 });
+        return true;
+      }
+      await execFileP(target, { timeout: c.timeout * 1000, shell: true });
       return true;
     } catch {
       return false;

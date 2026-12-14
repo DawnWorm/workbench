@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentChatEvent, AgentSessionSummary } from '@workbeach/shared';
+import type { AgentChatEvent, AgentSessionSummary } from '@workbench/shared';
 import type { Store } from '../store/store.js';
 import { AgentSessionStore, type AppendRow, type SessionMessageRow } from '../store/agent-session.store.js';
 import type { ChatSession } from '../agents/session/chat.session.js';

@@ -5,7 +5,7 @@ import type {
   AgentOptionsPayload,
   AgentSettings,
   Settings,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { agentsApi } from '../../api/agents';
 import { useI18n } from '../../i18n';
 import { PathPickerInput } from '../PathPickerInput';

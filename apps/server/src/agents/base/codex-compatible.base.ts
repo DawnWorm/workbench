@@ -1,4 +1,4 @@
-import type { AgentChatEvent, AgentTurnRequest, AgentUsage } from '@workbeach/shared';
+import type { AgentChatEvent, AgentTurnRequest, AgentUsage } from '@workbench/shared';
 import { AbstractAgentProvider } from './agent-provider.base.js';
 import { toolKindFor } from './tool-kind.js';
 import { arr, asJson, num, obj, str, type Json, type ParseContext, type ResolvedAgent, type SpawnSpec } from '../types.js';

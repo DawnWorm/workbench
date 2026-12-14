@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ResolvedRuntime } from '@workbeach/shared';
+import type { ResolvedRuntime } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 

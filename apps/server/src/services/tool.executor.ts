@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Pipeline, Tool } from '@workbeach/shared';
+import type { Pipeline, Tool } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner, type StepResult } from '../engine/pipeline.runner.js';
 import { RuntimeError } from '../errors.js';

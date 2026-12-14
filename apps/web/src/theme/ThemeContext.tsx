@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { ThemeMode, NavPosition } from '@workbeach/shared';
+import type { ThemeMode, NavPosition } from '@workbench/shared';
 
 interface ThemeContextValue {
   theme: ThemeMode;

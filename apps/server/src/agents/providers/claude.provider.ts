@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentModelList } from '@workbeach/shared';
+import type { AgentCapabilities, AgentModelList } from '@workbench/shared';
 import { ClaudeCompatibleProvider } from '../base/claude-compatible.base.js';
 import type { AgentPermissionDefinition } from '../types.js';
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AgentImage } from '@workbeach/shared';
+import type { AgentImage } from '@workbench/shared';
 
 function srcOf(img: AgentImage): string {
   return `data:${img.mediaType};base64,${img.data}`;

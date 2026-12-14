@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WorkBeach 统一 Node 环境解析（供 start/stop/restart/bootstrap 复用）
+# WorkBench 统一 Node 环境解析（供 start/stop/restart/bootstrap 复用）
 #
 # 目标：按项目 .nvmrc 锁定 Node 版本，并直接使用该版本的 **全路径**，
 #       让 node / npm / npx / pnpm 全部落在同一版本上。
@@ -12,13 +12,13 @@
 #
 # 用法：
 #   . "$ROOT/scripts/lib/node-env.sh"
-#   workbeach_use_node "$ROOT" || exit 1
+#   workbench_use_node "$ROOT" || exit 1
 
-workbeach_node_log() { printf '\033[36m[node]\033[0m %s\n' "$*" >&2; }
-workbeach_node_err() { printf '\033[31m[node]\033[0m %s\n' "$*" >&2; }
+workbench_node_log() { printf '\033[36m[node]\033[0m %s\n' "$*" >&2; }
+workbench_node_err() { printf '\033[31m[node]\033[0m %s\n' "$*" >&2; }
 
 # 在 $NVM_DIR/versions/node 下挑选匹配 .nvmrc 的最高版本，输出其 bin 目录全路径
-_workbeach_find_nvm_bin() {
+_workbench_find_nvm_bin() {
   local root="$1"
   local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
   local want=""
@@ -57,11 +57,11 @@ _workbeach_find_nvm_bin() {
 }
 
 # 主入口：解析并激活 Node 环境。成功返回 0，失败返回 1
-workbeach_use_node() {
+workbench_use_node() {
   local root="${1:-$(pwd)}"
   local bin=""
 
-  bin="$(_workbeach_find_nvm_bin "$root" 2>/dev/null || true)"
+  bin="$(_workbench_find_nvm_bin "$root" 2>/dev/null || true)"
 
   if [ -n "$bin" ] && [ -x "$bin/node" ]; then
     # 强制把该版本放到 PATH 最前面：先移除已有同名条目，再前置。
@@ -74,31 +74,31 @@ workbeach_use_node() {
       PATH="$bin"
     fi
     export PATH
-    export WORKBEACH_NODE_BIN="$bin"
-    export WORKBEACH_NODE="$bin/node"
+    export WORKBENCH_NODE_BIN="$bin"
+    export WORKBENCH_NODE="$bin/node"
 
     local v abi
     v="$("$bin/node" -p 'process.version' 2>/dev/null)"
     abi="$("$bin/node" -p 'process.versions.modules' 2>/dev/null)"
-    workbeach_node_log "按 .nvmrc 锁定 Node ${v}（ABI ${abi}）"
+    workbench_node_log "按 .nvmrc 锁定 Node ${v}（ABI ${abi}）"
   else
     # 回退：使用 PATH 上的 node（仅当 .nvmrc 无法精确匹配时）
     if ! command -v node >/dev/null 2>&1; then
-      workbeach_node_err "未找到 node，请先安装 Node.js 22+（可执行 bash scripts/bootstrap.sh）"
+      workbench_node_err "未找到 node，请先安装 Node.js 22+（可执行 bash scripts/bootstrap.sh）"
       return 1
     fi
-    export WORKBEACH_NODE="$(command -v node)"
-    export WORKBEACH_NODE_BIN="$(dirname "${WORKBEACH_NODE}")"
+    export WORKBENCH_NODE="$(command -v node)"
+    export WORKBENCH_NODE_BIN="$(dirname "${WORKBENCH_NODE}")"
     local cur
-    cur="$("${WORKBEACH_NODE}" -v 2>/dev/null || echo '未知')"
-    workbeach_node_log "警告：未能按 .nvmrc 锁定版本，回退到 PATH 上的 node ${cur}"
+    cur="$("${WORKBENCH_NODE}" -v 2>/dev/null || echo '未知')"
+    workbench_node_log "警告：未能按 .nvmrc 锁定版本，回退到 PATH 上的 node ${cur}"
   fi
 
   local major node_ver
-  major="$("${WORKBEACH_NODE}" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  major="$("${WORKBENCH_NODE}" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
   if [ "${major:-0}" -lt 22 ]; then
-    node_ver="$("${WORKBEACH_NODE}" -v 2>/dev/null || echo '未知')"
-    workbeach_node_err "Node.js 版本过低（当前 ${node_ver}），需要 >= 22"
+    node_ver="$("${WORKBENCH_NODE}" -v 2>/dev/null || echo '未知')"
+    workbench_node_err "Node.js 版本过低（当前 ${node_ver}），需要 >= 22"
     return 1
   fi
 
@@ -106,21 +106,21 @@ workbeach_use_node() {
 }
 
 # 预检原生模块与当前 Node 的 ABI 是否匹配（只检测并报告，不改动任何产物）
-# 用法：workbeach_verify_native_modules "$ROOT"
-workbeach_verify_native_modules() {
+# 用法：workbench_verify_native_modules "$ROOT"
+workbench_verify_native_modules() {
   local root="$1"
   local pkg_dir="$root/apps/server"
 
   [ -d "$pkg_dir" ] || return 0
 
-  if ( cd "$pkg_dir" && "$WORKBEACH_NODE" -e "require('better-sqlite3')" ) >/dev/null 2>&1; then
+  if ( cd "$pkg_dir" && "$WORKBENCH_NODE" -e "require('better-sqlite3')" ) >/dev/null 2>&1; then
     return 0
   fi
 
   local abi
-  abi="$("$WORKBEACH_NODE" -p 'process.versions.modules' 2>/dev/null || echo '?')"
-  workbeach_node_err "原生模块 better-sqlite3 无法在当前 Node 下加载（当前 ABI ${abi}）。"
-  workbeach_node_err "请用同一版本 Node 重建一次："
-  workbeach_node_err "  \"${WORKBEACH_NODE_BIN}/pnpm\" rebuild better-sqlite3"
+  abi="$("$WORKBENCH_NODE" -p 'process.versions.modules' 2>/dev/null || echo '?')"
+  workbench_node_err "原生模块 better-sqlite3 无法在当前 Node 下加载（当前 ABI ${abi}）。"
+  workbench_node_err "请用同一版本 Node 重建一次："
+  workbench_node_err "  \"${WORKBENCH_NODE_BIN}/pnpm\" rebuild better-sqlite3"
   return 1
 }

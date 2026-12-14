@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Tool } from '@workbeach/shared';
+import type { Tool } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { IconClose } from '../Icons';

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AgentCapabilities, AgentModelList, AgentModelOption } from '@workbeach/shared';
+import type { AgentCapabilities, AgentModelList, AgentModelOption } from '@workbench/shared';
 import { ClaudeCompatibleProvider } from '../base/claude-compatible.base.js';
 import type { AgentPermissionDefinition, OptionsContext } from '../types.js';
 

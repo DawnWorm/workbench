@@ -7,7 +7,7 @@ import type {
   AgentOptionsPayload,
   AgentSessionSummary,
   Settings,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { agentsApi } from '../api/agents';
 import { api } from '../api/client';
 import { useAgentChat } from '../agent/useAgentChat';

@@ -6,7 +6,7 @@ import type {
   AgentSettings,
   AgentUsageSummary,
   Settings,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { api } from './client';
 
 export interface StoredSessionMessage {

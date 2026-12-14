@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SearchResultItem } from '@workbeach/shared';
+import type { SearchResultItem } from '@workbench/shared';
 import { api } from '../api/client';
 
 /** 搜索 hook：防抖 + 拼音/模糊查询 */

@@ -341,7 +341,7 @@ export const en: Messages = {
     healthUrl: 'URL',
     healthPort: 'Port',
     healthScript: 'Script',
-    healthTargetPlaceholder: 'Check command',
+    healthTargetPlaceholder: 'Script path (.ps1/.bat/.sh/.exe) or command; exit code 0 = healthy',
     nameRequired: 'Module name is required',
   },
 

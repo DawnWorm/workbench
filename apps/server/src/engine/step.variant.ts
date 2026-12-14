@@ -1,4 +1,4 @@
-import type { Pipeline, PlatformKey, Step } from '@workbeach/shared';
+import type { Pipeline, PlatformKey, Step } from '@workbench/shared';
 
 export function platformKey(platform: NodeJS.Platform = process.platform): PlatformKey {
   return platform === 'win32' ? 'win' : 'posix';

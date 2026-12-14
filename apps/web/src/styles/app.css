@@ -1557,6 +1557,16 @@ textarea.cmd-input:focus {
   font-size: 13px;
   outline: none;
 }
+/* 脚本类型健康检查：内嵌路径选择器时对齐行内高度 */
+.check-row .path-picker {
+  min-width: 0;
+}
+.check-row .path-picker-row input,
+.check-row .path-picker-row button {
+  padding: 9px 11px;
+  font-size: 13px;
+  border-radius: 8px;
+}
 
 .form-error {
   padding: 10px 14px;

@@ -22,7 +22,7 @@ import { registerToolRoutes } from './routes/tool.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
-import type { ModuleStatus } from '@workbeach/shared';
+import type { ModuleStatus } from '@workbench/shared';
 
 async function main(): Promise<void> {
   const config = loadConfig();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Module, Step, HealthCheck } from '@workbeach/shared';
+import type { Module, Step, HealthCheck } from '@workbench/shared';
 import { api } from '../api/client';
 import { useModuleStatuses } from '../api/useModuleStatuses';
 import { useSearch } from '../api/useSearch';
@@ -8,6 +8,7 @@ import { translateSys, useI18n } from '../i18n';
 import { PipelineEditor } from '../components/PipelineEditor';
 import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
+import { PathPickerInput } from '../components/PathPickerInput';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { useDragReorder } from '../components/useDragReorder';
@@ -757,11 +758,20 @@ function ModuleForm({
                   <option value="port">{t('modules.healthPort')}</option>
                   <option value="script">{t('modules.healthScript')}</option>
                 </select>
-                <input
-                  value={h.target}
-                  placeholder={h.type === 'url' ? 'http://127.0.0.1:3015' : h.type === 'port' ? '127.0.0.1:8483' : t('modules.healthTargetPlaceholder')}
-                  onChange={(e) => setHealthChecks((c) => c.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}
-                />
+                {h.type === 'script' ? (
+                  <PathPickerInput
+                    value={h.target}
+                    onChange={(p) => setHealthChecks((c) => c.map((x, j) => (j === i ? { ...x, target: p } : x)))}
+                    kinds={['file']}
+                    placeholder={t('modules.healthTargetPlaceholder')}
+                  />
+                ) : (
+                  <input
+                    value={h.target}
+                    placeholder={h.type === 'url' ? 'http://127.0.0.1:3015' : '127.0.0.1:8483'}
+                    onChange={(e) => setHealthChecks((c) => c.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}
+                  />
+                )}
                 <button className="row-remove" type="button" onClick={() => setHealthChecks((c) => c.filter((_, j) => j !== i))} title={t('common.remove')}><IconTrash size={15} /></button>
               </div>
             ))}

@@ -8,8 +8,8 @@ import type {
   AgentImageInput,
   AgentOptionsPayload,
   AgentTurnRequest,
-} from '@workbeach/shared';
-import { AGENT_IDS } from '@workbeach/shared';
+} from '@workbench/shared';
+import { AGENT_IDS } from '@workbench/shared';
 import { AppError, ValidationError } from '../errors.js';
 import type { Store } from '../store/store.js';
 import type { AgentDetector } from '../agents/detector.js';
@@ -18,7 +18,7 @@ import type { SessionManager } from '../agents/session/session.manager.js';
 import type { ChatSession } from '../agents/session/chat.session.js';
 import { DEFAULT_AGENT_ORDER, getProvider } from '../agents/registry.js';
 import { buildUsageRow } from '../agents/usage/usage.record.js';
-import type { AgentSettings } from '@workbeach/shared';
+import type { AgentSettings } from '@workbench/shared';
 import type { AgentSessionHistoryService } from './agent-session.service.js';
 
 /** 生效智能体：显式选择 > 第一个可用 */
@@ -220,7 +220,7 @@ export class AgentService {
   /** 把粘贴的图片 data URL 写入临时文件，返回本地绝对路径（失败则跳过） */
   private persistImages(images?: AgentImageInput[]): string[] {
     if (!images?.length) return [];
-    const dir = path.join(os.tmpdir(), 'workbeach-images');
+    const dir = path.join(os.tmpdir(), 'workbench-images');
     try {
       fs.mkdirSync(dir, { recursive: true });
     } catch {

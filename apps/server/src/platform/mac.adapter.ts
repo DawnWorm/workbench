@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ResolvedRuntime, Step } from '@workbeach/shared';
+import type { ResolvedRuntime, Step } from '@workbench/shared';
 import { buildLanguageArgs, type PlatformAdapter, type InstalledApp } from './adapter.js';
 import { which } from '../services/runtime.detector.js';
 

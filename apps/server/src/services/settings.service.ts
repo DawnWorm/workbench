@@ -1,5 +1,5 @@
-import type { AgentSettings, Settings } from '@workbeach/shared';
-import { AGENT_IDS, type AgentId } from '@workbeach/shared';
+import type { AgentSettings, Settings } from '@workbench/shared';
+import { AGENT_IDS, type AgentId } from '@workbench/shared';
 import { Store } from '../store/store.js';
 import { ValidationError } from '../errors.js';
 

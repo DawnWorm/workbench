@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentChatEvent, AgentModelList, AgentTurnRequest, AgentUsage } from '@workbeach/shared';
+import type { AgentCapabilities, AgentChatEvent, AgentModelList, AgentTurnRequest, AgentUsage } from '@workbench/shared';
 import { AbstractAgentProvider } from '../base/agent-provider.base.js';
 import { contentToText, extractImages, toolKindFor } from '../base/tool-kind.js';
 import {

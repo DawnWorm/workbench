@@ -1,4 +1,4 @@
-# WorkBeach 重启脚本（Windows / PowerShell）
+﻿# WorkBench 重启脚本（Windows / PowerShell）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\restart.ps1 [-Foreground]
 param(
     [switch]$Foreground

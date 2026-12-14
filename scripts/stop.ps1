@@ -1,4 +1,4 @@
-# WorkBeach 停止脚本（Windows / PowerShell）
+﻿# WorkBench 停止脚本（Windows / PowerShell）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
 
 $ErrorActionPreference = 'Continue'

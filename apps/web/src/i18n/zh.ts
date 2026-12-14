@@ -342,7 +342,7 @@ export const zh = {
     healthUrl: 'URL',
     healthPort: '端口',
     healthScript: '脚本',
-    healthTargetPlaceholder: '检查脚本命令',
+    healthTargetPlaceholder: '脚本文件路径（.ps1/.bat/.sh/.exe）或命令，退出码 0 为健康',
     nameRequired: '请填写模块名称',
   },
 

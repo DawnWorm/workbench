@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import type { Module, Pipeline, HealthCheck } from '@workbeach/shared';
+import type { Module, Pipeline, HealthCheck } from '@workbench/shared';
 import { Store } from '../store/store.js';
 import { NotFoundError, ValidationError } from '../errors.js';
 import { normalizePipeline } from '../engine/step.normalize.js';

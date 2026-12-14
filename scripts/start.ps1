@@ -1,4 +1,4 @@
-# WorkBeach 启动脚本（Windows / PowerShell）
+﻿# WorkBench 启动脚本（Windows / PowerShell）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\start.ps1 [-Foreground]
 param(
     [switch]$Foreground
@@ -8,6 +8,19 @@ $ErrorActionPreference = 'Stop'
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $Root
+
+# ---- 自愈：scripts 下所有 .ps1 必须带 UTF-8 BOM ----
+# Windows PowerShell 5.1 对无 BOM 文件按 ANSI/GBK 解析，
+# 脚本里的中文会把字符串引号错切导致语法错误（历史坑）。
+Get-ChildItem -Path $PSScriptRoot -Filter '*.ps1' | ForEach-Object {
+    $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return }
+    $new = New-Object byte[] ($bytes.Length + 3)
+    $new[0] = 0xEF; $new[1] = 0xBB; $new[2] = 0xBF
+    [Array]::Copy($bytes, 0, $new, 3, $bytes.Length)
+    [System.IO.File]::WriteAllBytes($_.FullName, $new)
+    Write-Host "[start] 已为 $($_.Name) 补 UTF-8 BOM（修复 PowerShell 中文解析）" -ForegroundColor Yellow
+}
 
 $RunDir = Join-Path $Root '.run'
 New-Item -ItemType Directory -Force -Path $RunDir | Out-Null
@@ -70,19 +83,24 @@ if ($Foreground) {
     exit $LASTEXITCODE
 }
 
-function Start-Background($pnpmArgs, $logPath, $pidFile, $label) {
+function Start-Background($cmdline, $workDir, $logPath, $pidFile, $label) {
     Info "后台启动$label…"
     $proc = Start-Process -FilePath 'cmd.exe' `
-        -ArgumentList '/c', "pnpm $pnpmArgs > `"$logPath`" 2>&1" `
-        -WorkingDirectory $Root `
+        -ArgumentList '/c', "$cmdline > `"$logPath`" 2>&1" `
+        -WorkingDirectory $workDir `
         -WindowStyle Hidden `
         -PassThru
     Set-Content -Path $pidFile -Value $proc.Id -Encoding ASCII
     return $proc
 }
 
-Start-Background 'dev:server' $ServerLog $ServerPidFile '后端' | Out-Null
-Start-Background 'dev:web' $WebLog $WebPidFile '前端' | Out-Null
+# 直接调用各包内的 .cmd shim，绕开 pnpm run 的多层嵌套
+# （pnpm -> cmd -> bash -> pnpm -> node），少一层就少一处隐患。
+$ServerDir = Join-Path $Root 'apps\server'
+$WebDir = Join-Path $Root 'apps\web'
+
+Start-Background 'node_modules\.bin\tsx.cmd watch src\index.ts' $ServerDir $ServerLog $ServerPidFile '后端' | Out-Null
+Start-Background 'node_modules\.bin\vite.cmd' $WebDir $WebLog $WebPidFile '前端' | Out-Null
 
 # ---- 等待就绪 ----
 function Wait-Http($url, $name, $tries = 120) {

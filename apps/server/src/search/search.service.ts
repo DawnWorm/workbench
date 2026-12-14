@@ -1,5 +1,5 @@
 import { pinyin } from 'pinyin-pro';
-import type { Module, Tool, SearchResultItem } from '@workbeach/shared';
+import type { Module, Tool, SearchResultItem } from '@workbench/shared';
 
 /**
  * 搜索服务：精确 / 模糊 / 拼音（全拼 + 首字母）匹配。

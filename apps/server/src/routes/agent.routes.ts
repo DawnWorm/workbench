@@ -3,7 +3,7 @@ import type {
   AgentTurnRequest,
   AgentWsClientMessage,
   AgentWsServerMessage,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import type { AgentService } from '../services/agent.service.js';
 import type { AgentSessionHistoryService } from '../services/agent-session.service.js';
 import type { Store } from '../store/store.js';

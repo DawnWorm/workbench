@@ -1,5 +1,5 @@
 @echo off
-REM WorkBeach 启动脚本（Windows 入口）
+REM WorkBench 启动脚本（Windows 入口）
 REM 双击或命令行运行：scripts\start.bat [--foreground]
 chcp 65001 >nul
 setlocal

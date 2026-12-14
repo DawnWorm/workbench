@@ -7,7 +7,7 @@ import type {
   Step,
   Tool,
   ToolRuntimeOverride,
-} from '@workbeach/shared';
+} from '@workbench/shared';
 import { RuntimeError } from '../errors.js';
 import { assertInterpreterExists, detectInterpreter } from './runtime.detector.js';
 

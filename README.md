@@ -1,4 +1,4 @@
-# WorkBeach · 我的工作台
+# WorkBench · 我的工作台
 
 一个本地优先、跨平台的，借用主流智能体 CLI，管理个人本地工作流的工作台。
 
@@ -180,7 +180,7 @@ cp .env.example .env
 ## 项目结构
 
 ```text
-workbeach/
+workbench/
 ├── apps/
 │   ├── server/                     # 后端 Fastify + TypeScript
 │   │   └── src/
