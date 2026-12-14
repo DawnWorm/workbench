@@ -195,6 +195,41 @@ export const IconSend = wrap(
   </>,
 );
 
+/** 更多：折叠低频操作 */
+export const IconMore = wrap(
+  <>
+    <circle cx="5" cy="12" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <circle cx="19" cy="12" r="1.6" />
+  </>,
+);
+
+/** 导出：下载工具列表为 JSON */
+export const IconDownload = wrap(
+  <>
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </>,
+);
+
+/** 导入：从文件或文本恢复工具列表 */
+export const IconUpload = wrap(
+  <>
+    <path d="M12 16V4" />
+    <path d="m7 9 5-5 5 5" />
+    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </>,
+);
+
+/** 复制：为工具创建一份副本 */
+export const IconCopy = wrap(
+  <>
+    <rect x="8" y="8" width="12" height="12" rx="2" />
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  </>,
+);
+
 /** 锁定：个性化运行环境 */
 export const IconLock = wrap(
   <>

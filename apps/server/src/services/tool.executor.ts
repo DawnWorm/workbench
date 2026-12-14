@@ -39,8 +39,9 @@ export class ToolExecutor {
   constructor(
     private readonly adapter: PlatformAdapter,
     private readonly settings: SettingsService,
+    private readonly logDir?: string,
   ) {
-    this.runner = new PipelineRunner(adapter);
+    this.runner = new PipelineRunner(adapter, logDir);
   }
 
   async execute(tool: Tool, input: ExecuteInput = {}): Promise<OpenResult> {

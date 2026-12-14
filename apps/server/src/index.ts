@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const moduleService = new ModuleService(store);
   const settingsService = new SettingsService(store);
   const toolService = new ToolService(store, settingsService);
-  const toolExecutor = new ToolExecutor(platform, settingsService);
+  const toolExecutor = new ToolExecutor(platform, settingsService, path.join(config.dataDir, 'logs'));
   const processManager = new ProcessManager(
     platform,
     path.join(config.dataDir, 'logs'),

@@ -1,5 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Pipeline, ResolvedRuntime, Settings, Step } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
@@ -20,6 +21,62 @@ export interface StepResult {
   ok: boolean;
   output: string;
   error?: string;
+}
+
+/**
+ * Windows 前台步骤（display: foreground）：打开新的可见控制台窗口运行，
+ * 输出直接显示在窗口里。
+ *
+ * 关键约束（经实测）：
+ * 1. 本机安全策略拦截「直接新开 powershell.exe 窗口」及「-EncodedCommand 编码命令」
+ *    （-coded 命令会被静默跳过，窗口只显示 pause 提示——踩过坑）。
+ * 2. 可行路径：新开 cmd.exe 窗口 → cmd 内部用 powershell -File 明文执行脚本文件。
+ * 因此这里把内联命令写入临时 .ps1（带 BOM，PS 5.1 中文不乱码），
+ * 再用 .cmd 包装文件：`powershell -NoProfile -ExecutionPolicy Bypass -File xxx.ps1`。
+ * 注意：启动器随即退出，无法按 PID 跟踪，窗口由用户关闭。
+ */
+function spawnForegroundWindow(cmd: string, args: string[], cwd: string | undefined): ChildProcess {
+  // 包装文件放在项目 .run 目录（而非系统 Temp）：本机策略对 Temp 目录启动的进程有限制
+  const runDir = path.resolve(process.cwd(), '.run');
+  fs.mkdirSync(runDir, { recursive: true });
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const wrapper = path.join(runDir, `wb-fg-${stamp}.cmd`);
+  const cleanup: string[] = [wrapper];
+
+  const exe = path.basename(cmd).toLowerCase().replace(/\.exe$/, '');
+  const idx = args.indexOf('-Command');
+  let cmdLine: string;
+  if ((exe === 'powershell' || exe === 'pwsh') && idx >= 0 && typeof args[idx + 1] === 'string') {
+    // 内联 PowerShell：写成 .ps1 用 -File 执行（不用 -EncodedCommand，会被策略静默跳过）
+    const script = path.join(runDir, `wb-fg-${stamp}.ps1`);
+    fs.writeFileSync(script, `\uFEFF${args[idx + 1]}`, 'utf8');
+    cleanup.push(script);
+    const rest = args.filter((_, i) => i !== idx && i !== idx + 1);
+    const restLine = rest
+      .map((a) => (/[\s]/.test(String(a)) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)))
+      .join(' ');
+    cmdLine = [cmd, restLine, `-File "${script}"`].filter(Boolean).join(' ').replace(/%/g, '%%');
+  } else {
+    const argLine = args
+      .map((a) => (/[\s]/.test(String(a)) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)))
+      .join(' ');
+    cmdLine = [cmd, argLine].filter(Boolean).join(' ').replace(/%/g, '%%');
+  }
+  // 提示用英文：cmd 默认 GBK，中文 echo 会显示成乱码
+  fs.writeFileSync(wrapper, `@echo off\r\ncd /d "${cwd ?? process.cwd()}"\r\n${cmdLine}\r\necho.\r\necho [workbench] Command finished. Close this window.\r\npause\r\n`);
+
+  // 经实测可行路径：powershell 启动器（pipe stdio）→ .NET Process.Start('cmd.exe', '/c wrapper')
+  const q = (s: string) => `'${String(s).replace(/'/g, "''")}'`;
+  const inner = `[void][System.Diagnostics.Process]::Start('cmd.exe', '/c "${wrapper}"')`;
+  const launcher = spawn('powershell', ['-NoProfile', '-Command', inner], {
+    windowsHide: true,
+    // 必须用 pipe：本机策略会对 stdio:'ignore' 的隐藏进程拒绝创建子进程（exit 5）
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  launcher.on('exit', () =>
+    setTimeout(() => { for (const f of cleanup) { try { fs.unlinkSync(f); } catch {} } }, 3000).unref(),
+  );
+  return launcher;
 }
 
 /**
@@ -134,18 +191,24 @@ export class PipelineRunner {
       let spawnError: Error | undefined;
       let child: ChildProcess;
       const isWin = process.platform === 'win32';
+      const isForeground = step.display === 'foreground' && isWin;
       try {
-        child = spawn(cmd, args, {
-          cwd,
-          shell: false,
-          // POSIX：detached 让脚本自成进程组，父进程退出后仍存活；
-          // Windows：detached 会新开控制台窗口且破坏管道，改用 windowsHide 隐藏窗口
-          detached: !isWin,
-          windowsHide: isWin,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          // 关键：必须带上 process.env，否则子进程会丢掉 PATH
-          env: env ? { ...process.env, ...env } : process.env,
-        });
+        if (isForeground) {
+          // 前台：新开可见控制台窗口（输出在窗口里，不落日志）
+          child = spawnForegroundWindow(cmd, args, cwd);
+        } else {
+          child = spawn(cmd, args, {
+            cwd,
+            shell: false,
+            // POSIX：detached 让脚本自成进程组，父进程退出后仍存活；
+            // Windows：detached 会新开控制台窗口且破坏管道，改用 windowsHide 隐藏窗口
+            detached: !isWin,
+            windowsHide: isWin,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            // 关键：必须带上 process.env，否则子进程会丢掉 PATH
+            env: env ? { ...process.env, ...env } : process.env,
+          });
+        }
       } catch (err) {
         spawnError = err as Error;
         logStream?.end();

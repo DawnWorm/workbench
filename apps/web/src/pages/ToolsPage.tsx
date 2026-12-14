@@ -17,7 +17,7 @@ import { useDragReorder } from '../components/useDragReorder';
 import { appIdPlaceholder } from '../components/platform';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
-import { useI18n } from '../i18n';
+import { useI18n, translateSys } from '../i18n';
 import {
   IconTools,
   IconCommand,
@@ -38,6 +38,10 @@ import {
   IconSort,
   IconGrip,
   IconLock,
+  IconCopy,
+  IconDownload,
+  IconUpload,
+  IconMore,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -80,6 +84,16 @@ export function ToolsPage() {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [syncFor, setSyncFor] = useState<Tool | null>(null);
 
+  // ---- 导出 / 导入 ----
+  const [showExport, setShowExport] = useState(false);
+  const [exportSel, setExportSel] = useState<Set<string>>(new Set());
+  const [showImport, setShowImport] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importMode, setImportMode] = useState<'file' | 'paste'>('file');
+  const importFileRef = useRef<HTMLInputElement>(null);
+  const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
+  const [cardMenuFor, setCardMenuFor] = useState<string | null>(null);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -108,11 +122,116 @@ export function ToolsPage() {
 
   const openCreate = () => { setEditing(null); setShowForm(true); };
   const openEdit = (t: Tool) => { setEditing(t); setShowForm(true); };
+
+  /** 提取工具的可分享配置（去掉 id / 时间戳 / 运行时状态） */
+  const toolPayload = (t: Tool, name = t.name) => ({
+    name,
+    description: t.description,
+    aliases: t.aliases,
+    type: t.type,
+    ...(t.command ? { command: {
+      start: t.command.start,
+      stop: t.command.stop,
+      healthChecks: t.command.healthChecks,
+      params: t.command.params,
+    } } : {}),
+    ...(t.file ? { file: t.file } : {}),
+    ...(t.app ? { app: t.app } : {}),
+    pinned: t.pinned ?? false,
+    favorite: t.favorite ?? false,
+    category: t.category,
+  });
+
+  /** 复制工具：完整复制配置，名称加 backup 后缀，副本追加到列表末尾 */
+  const handleCopy = async (t: Tool) => {
+    const name = `${t.name} ${tr('tools.copySuffix')}`;
+    try {
+      await api.post('/api/tools', { ...toolPayload(t, name), pinned: false, favorite: false });
+      notify(tr('tools.copiedToast', { name }));
+      void load();
+    } catch (e) {
+      notify(tr('common.opFailed', { message: (e as Error).message }));
+    }
+  };
+
+  /** 导出：把勾选工具写成 JSON 文件 */
+  const doExport = () => {
+    const selected = tools.filter((t) => exportSel.has(t.id));
+    if (selected.length === 0) { notify(tr('tools.noSelection')); return; }
+    const doc = {
+      format: 'workbench-tools',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      tools: selected.map((t) => toolPayload(t)),
+    };
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `workbench-tools-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExport(false);
+    notify(tr('tools.exportSuccess', { count: selected.length }));
+  };
+
+  /** 导入：解析文本/文件，批量创建工具；重名自动加后缀 */
+  const doImport = async () => {
+    let parsed: { tools?: unknown[] } | unknown[];
+    try {
+      parsed = JSON.parse(importText);
+    } catch {
+      notify(tr('tools.invalidFormat'));
+      return;
+    }
+    const list = Array.isArray(parsed) ? parsed : (parsed as { tools?: unknown[] })?.tools;
+    if (!Array.isArray(list) || list.length === 0) {
+      notify(tr('tools.invalidFormat'));
+      return;
+    }
+    const existing = new Set(tools.map((t) => t.name));
+    let count = 0;
+    try {
+      for (const raw of list) {
+        const item = raw as Partial<Tool>;
+        if (!item?.name || !item?.type) continue;
+        let name = item.name;
+        let n = 2;
+        while (existing.has(name)) name = `${item.name} ${tr('tools.copySuffix')} ${n++}`;
+        existing.add(name);
+        await api.post('/api/tools', toolPayload(item as Tool, name));
+        count += 1;
+      }
+      setShowImport(false);
+      setImportText('');
+      notify(tr('tools.importSuccess', { count }));
+      void load();
+    } catch (e) {
+      notify(tr('tools.importFail', { message: (e as Error).message }));
+    }
+  };
+
+  const openExport = () => {
+    setExportSel(new Set(tools.map((t) => t.id)));
+    setShowExport(true);
+  };
   const toggleView = (v: ViewMode) => { setView(v); saveViewMode('tools', v); };
   const openSearch = () => { setSearchOpen(true); setTimeout(() => searchRef.current?.focus(), 0); };
   const closeSearch = () => { clear(); setSearchOpen(false); };
 
   const [promptFor, setPromptFor] = useState<Tool | null>(null);
+
+  // 提示信息 10 秒后自动隐藏
+  const [notice, setNotice] = useState('');
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notify = (msg: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setNotice(msg);
+    noticeTimerRef.current = setTimeout(() => setNotice(''), 10000);
+  };
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
 
   const doExecute = async (t: Tool, args?: Record<string, string>) => {
     // app 类型已在运行时不重复打开
@@ -126,6 +245,12 @@ export function ToolsPage() {
       }>(`/api/tools/${t.id}/execute`, args ? { args } : undefined);
       if (res.needsOpenWith && res.openWithOptions) {
         setOpenWithFor({ id: t.id, options: res.openWithOptions });
+      }
+      // 执行结果必须可见：成功/失败都提示，不再静默
+      if (res.ok === false) {
+        notify(`${t.name}: ${translateSys(res.message) || res.message}`);
+      } else if (t.type === 'command') {
+        notify(`${t.name}: ${translateSys(res.message) || res.message}`);
       }
       // app 打开后稍等再查状态（应用启动需要时间），随后周期性轮询会持续校正
       if (t.type === 'app') {
@@ -247,17 +372,37 @@ export function ToolsPage() {
         onDrop={dp.onDrop}
         onDragEnd={dp.onDragEnd}
       >
-        <div className="card-tools" onClick={(e) => e.stopPropagation()}>
-          <button
-            className={`card-tool pin ${t.pinned ? 'active' : ''}`}
-            onClick={() => handleTogglePin(t)}
-            title={t.pinned ? tr('common.unpin') : tr('common.pin')}
-            aria-pressed={Boolean(t.pinned)}
-          >
-            <IconPin size={15} />
-          </button>
-          <button className="card-tool" onClick={() => openEdit(t)} title={tr('common.edit')}><IconEdit size={15} /></button>
-          <button className="card-tool danger" onClick={() => handleDelete(t)} title={tr('common.delete')}><IconTrash size={15} /></button>
+        <div className={`card-tools ${cardMenuFor === t.id ? 'menu-open' : ''}`} onClick={(e) => e.stopPropagation()}>
+          <div className="menu-anchor">
+            <button
+              className={`card-tool ${cardMenuFor === t.id ? 'active' : ''}`}
+              onClick={() => setCardMenuFor((v) => (v === t.id ? null : t.id))}
+              title={tr('common.more')}
+              aria-expanded={cardMenuFor === t.id}
+            >
+              <IconMore size={15} />
+            </button>
+            {cardMenuFor === t.id && (
+              <>
+                <div className="menu-backdrop" onClick={() => setCardMenuFor(null)} />
+                <div className="dropdown-menu">
+                  <button onClick={() => { setCardMenuFor(null); handleTogglePin(t); }}>
+                    <IconPin size={16} /> {t.pinned ? tr('common.unpin') : tr('common.pin')}
+                  </button>
+                  <button onClick={() => { setCardMenuFor(null); handleCopy(t); }}>
+                    <IconCopy size={16} /> {tr('tools.copyTitle')}
+                  </button>
+                  <button onClick={() => { setCardMenuFor(null); openEdit(t); }}>
+                    <IconEdit size={16} /> {tr('common.edit')}
+                  </button>
+                  <div className="dropdown-sep" />
+                  <button className="danger" onClick={() => { setCardMenuFor(null); handleDelete(t); }}>
+                    <IconTrash size={16} /> {tr('common.delete')}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
         <div className="card-header">
           <div className={`card-icon ${running ? 'has-running' : ''}`}>
@@ -341,6 +486,7 @@ export function ToolsPage() {
             >
               <IconPin size={15} />
             </button>
+            <button className="card-tool" onClick={() => handleCopy(t)} title={tr('tools.copyTitle')}><IconCopy size={15} /></button>
             <button className="card-tool" onClick={() => openEdit(t)} title={tr('common.edit')}><IconEdit size={15} /></button>
             <button className="card-tool danger" onClick={() => handleDelete(t)} title={tr('common.delete')}><IconTrash size={15} /></button>
           </span>
@@ -351,6 +497,7 @@ export function ToolsPage() {
 
   return (
     <div>
+      {notice && <div className="notice">{notice}</div>}
       <div className="toolbar">
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
@@ -379,17 +526,40 @@ export function ToolsPage() {
           open={favOpen}
           onToggle={() => setFavOpen((v) => !v)}
         />
-        <button
-          className={`icon-btn ${sortMode ? 'active-sort' : ''}`}
-          onClick={() => (sortMode ? exitSortMode() : setSortMode(true))}
-          title={sortMode ? tr('common.finishSort') : tr('common.reorder')}
-          disabled={active || filtered.length < 2}
-        >
-          <IconSort size={18} />
-        </button>
         <div className="view-toggle" title={tr('common.toggleView')}>
           <button className={view === 'card' ? 'active' : ''} onClick={() => toggleView('card')} title={tr('common.cardView')}><IconCardView size={17} /></button>
           <button className={view === 'list' ? 'active' : ''} onClick={() => toggleView('list')} title={tr('common.listView')}><IconListView size={17} /></button>
+        </div>
+        <div className="menu-anchor">
+          <button
+            className={`icon-btn ${toolbarMenuOpen ? 'active-sort' : ''}`}
+            onClick={() => { setToolbarMenuOpen((v) => !v); setCardMenuFor(null); }}
+            title={tr('common.more')}
+            aria-expanded={toolbarMenuOpen}
+          >
+            <IconMore size={18} />
+          </button>
+          {toolbarMenuOpen && (
+            <>
+              <div className="menu-backdrop" onClick={() => setToolbarMenuOpen(false)} />
+              <div className="dropdown-menu">
+                <button onClick={() => { setToolbarMenuOpen(false); openExport(); }} disabled={tools.length === 0}>
+                  <IconDownload size={16} /> {tr('tools.exportTitle')}
+                </button>
+                <button onClick={() => { setToolbarMenuOpen(false); setShowImport(true); }}>
+                  <IconUpload size={16} /> {tr('tools.importTitle')}
+                </button>
+                <div className="dropdown-sep" />
+                <button
+                  className={sortMode ? 'active' : ''}
+                  onClick={() => { setToolbarMenuOpen(false); sortMode ? exitSortMode() : setSortMode(true); }}
+                  disabled={active || filtered.length < 2}
+                >
+                  <IconSort size={16} /> {sortMode ? tr('common.finishSort') : tr('common.reorder')}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -532,6 +702,100 @@ export function ToolsPage() {
           }}
           onClose={() => setOpenWithFor(null)}
         />
+      )}
+
+      {showExport && (
+        <div className="modal-overlay" onClick={() => setShowExport(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{tr('tools.exportTitle')}</h3>
+              <button className="icon-btn" onClick={() => setShowExport(false)} title={tr('common.close')}><IconClose size={18} /></button>
+            </div>
+            <p className="modal-desc">{tr('tools.exportDesc')}</p>
+            <div className="transfer-toolbar">
+              <button className="btn small secondary" onClick={() => setExportSel(new Set(tools.map((t) => t.id)))}>
+                {tr('tools.selectAll')}
+              </button>
+              <button className="btn small secondary" onClick={() => setExportSel(new Set())}>
+                {tr('tools.selectNone')}
+              </button>
+              <span className="transfer-count">{tr('tools.selectedCount', { count: exportSel.size })}</span>
+            </div>
+            <div className="transfer-list">
+              {tools.map((item) => (
+                <label className="transfer-item" key={item.id}>
+                  <input
+                    type="checkbox"
+                    checked={exportSel.has(item.id)}
+                    onChange={(e) => setExportSel((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(item.id); else next.delete(item.id);
+                      return next;
+                    })}
+                  />
+                  <span className="transfer-name">{item.name}</span>
+                  <span className="badge">{typeLabel(item.type)}</span>
+                </label>
+              ))}
+            </div>
+            <div className="modal-footer">
+              <button className="btn secondary" onClick={() => setShowExport(false)}>{tr('common.cancel')}</button>
+              <button className="btn" onClick={doExport} disabled={exportSel.size === 0}>
+                <IconDownload size={15} /> {tr('tools.exportAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showImport && (
+        <div className="modal-overlay" onClick={() => setShowImport(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{tr('tools.importTitle')}</h3>
+              <button className="icon-btn" onClick={() => setShowImport(false)} title={tr('common.close')}><IconClose size={18} /></button>
+            </div>
+            <p className="modal-desc">{tr('tools.importDesc')}</p>
+            <div className="import-tabs">
+              <button className={importMode === 'file' ? 'active' : ''} onClick={() => setImportMode('file')}>
+                <IconUpload size={15} /> {tr('tools.importFile')}
+              </button>
+              <button className={importMode === 'paste' ? 'active' : ''} onClick={() => setImportMode('paste')}>
+                {tr('tools.importPaste')}
+              </button>
+            </div>
+            {importMode === 'file' ? (
+              <div className="form-row">
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) setImportText(await file.text());
+                  }}
+                />
+                {importText && <span className="transfer-count">{tr('tools.selectedCount', { count: 1 })}</span>}
+              </div>
+            ) : (
+              <div className="form-row">
+                <textarea
+                  className="import-paste"
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder={tr('tools.importPlaceholder')}
+                  rows={12}
+                />
+              </div>
+            )}
+            <div className="modal-footer">
+              <button className="btn secondary" onClick={() => setShowImport(false)}>{tr('common.cancel')}</button>
+              <button className="btn" onClick={doImport} disabled={!importText.trim()}>
+                <IconUpload size={15} /> {tr('tools.importAction')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
