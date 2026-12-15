@@ -189,7 +189,7 @@ export interface Module {
 }
 
 /** 工具类型 */
-export type ToolType = 'command' | 'file' | 'app';
+export type ToolType = 'command' | 'file' | 'app' | 'bookmark';
 
 /** 工具 */
 export interface Tool {
@@ -199,6 +199,16 @@ export interface Tool {
   aliases: string[];
   type: ToolType;
   /** command：脚本流水线；file：路径；app：应用标识 */
+  bookmark?: {
+    /** 书签 URL */
+    url: string;
+    /** 来源浏览器（可选，导入时记录） */
+    browser?: string;
+    /** 原书签文件夹路径（可选） */
+    folder?: string;
+    /** 收藏图标（可选，data URL 或路径） */
+    icon?: string;
+  };
   command?: {
     start: Pipeline;
     stop: Pipeline;

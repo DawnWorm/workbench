@@ -11,6 +11,7 @@ import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { PathPickerInput } from '../components/PathPickerInput';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
+import { CollapseAllButton } from '../components/CollapseAllButton';
 import { useDragReorder } from '../components/useDragReorder';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import {
@@ -277,6 +278,15 @@ export function ModulesPage() {
   });
   // 最后一个仍展开的分组：添加卡片跟随它，保持网格连续排列
   const lastExpandedKey = groups.filter((g) => !collapsed[g.key]).pop()?.key ?? null;
+  // 全部折叠/展开：以当前可见分组为准
+  const allGroupsCollapsed = groups.length > 0 && groups.every((g) => collapsed[g.key]);
+  const toggleAllGroups = () => {
+    if (allGroupsCollapsed) {
+      setCollapsed({});
+    } else {
+      setCollapsed(Object.fromEntries(groups.map((g) => [g.key, true])));
+    }
+  };
   const exitSortMode = () => setSortMode(false);
 
   // 添加卡片：卡片模式为网格项（跟随最后一张），列表模式为底部整行
@@ -474,6 +484,11 @@ export function ModulesPage() {
           count={favorites.length}
           open={favOpen}
           onToggle={() => setFavOpen((v) => !v)}
+        />
+        <CollapseAllButton
+          allCollapsed={allGroupsCollapsed}
+          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode}
+          onToggle={toggleAllGroups}
         />
         <button
           className={`icon-btn ${sortMode ? 'active-sort' : ''}`}

@@ -17,6 +17,10 @@ export class LinuxAdapter implements PlatformAdapter {
     await execFileP('xdg-open', [path]);
   }
 
+  async openUrl(url: string): Promise<void> {
+    await execFileP('xdg-open', [url]);
+  }
+
   async openApp(appId: string): Promise<void> {
     // .desktop 文件路径
     if (appId.endsWith('.desktop')) {

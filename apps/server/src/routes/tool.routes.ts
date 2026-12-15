@@ -125,7 +125,7 @@ export function registerToolRoutes(
     return { icon };
   });
 
-  // 工具运行状态（app 类型检测进程；其它类型视为「无运行态」）
+  // 工具运行状态（仅 app 类型可检测进程；其它类型无运行态）
   app.get<{ Params: { id: string } }>('/api/tools/:id/running', async (req) => {
     const tool = toolService.get(req.params.id);
     if (tool.type !== 'app' || !tool.app) return { running: false, checkable: false };

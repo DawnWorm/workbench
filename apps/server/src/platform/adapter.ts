@@ -12,6 +12,9 @@ export interface PlatformAdapter {
   /** 打开文件或文件夹（文件夹→文件管理器，文件→默认应用） */
   openPath(path: string): Promise<void>;
 
+  /** 用系统默认浏览器打开 URL（书签用） */
+  openUrl(url: string): Promise<void>;
+
   /** 打开系统应用 */
   openApp(appId: string): Promise<void>;
 

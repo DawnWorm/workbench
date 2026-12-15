@@ -137,6 +137,20 @@ export const IconStar = wrap(
   <path d="m12 2.5 2.9 6.06 6.6.96-4.75 4.7 1.12 6.6L12 17.7l-5.87 3.12 1.12-6.6L2.5 9.52l6.6-.96z" />,
 );
 export const IconChevronDown = wrap(<path d="m6 9 6 6 6-6" />);
+/** 全部折叠：上下两个箭头向中间收拢 */
+export const IconCollapseAll = wrap(
+  <>
+    <path d="m7 20 5-5 5 5" />
+    <path d="m7 4 5 5 5-5" />
+  </>,
+);
+/** 全部展开：上下两个箭头向外展开 */
+export const IconExpandAll = wrap(
+  <>
+    <path d="m7 15 5 5 5-5" />
+    <path d="m7 9 5-5 5 5" />
+  </>,
+);
 export const IconSort = wrap(
   <>
     <path d="M7 4v16" />
@@ -193,6 +207,11 @@ export const IconSend = wrap(
     <path d="M4.5 5.5 20 12 4.5 18.5l2.2-6.5-2.2-6.5z" />
     <path d="M6.7 12H20" />
   </>,
+);
+
+/** 书签：浏览器 URL 工具 */
+export const IconBookmark = wrap(
+  <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1z" />,
 );
 
 /** 更多：折叠低频操作 */

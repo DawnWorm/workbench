@@ -52,6 +52,8 @@ export class ToolExecutor {
         return this.executeFile(tool);
       case 'app':
         return this.executeApp(tool);
+      case 'bookmark':
+        return this.executeBookmark(tool);
       default:
         throw new RuntimeError(`未知工具类型: ${(tool as Tool).type}`);
     }
@@ -172,6 +174,17 @@ export class ToolExecutor {
     if (!tool.app) throw new RuntimeError('系统应用工具缺少配置');
     try {
       await this.adapter.openApp(tool.app.appId);
+      return { ok: true, message: 'sys:opened' };
+    } catch (err) {
+      return { ok: false, message: (err as Error).message };
+    }
+  }
+
+  /** 打开书签：用系统默认浏览器打开 URL */
+  private async executeBookmark(tool: Tool): Promise<OpenResult> {
+    if (!tool.bookmark?.url) return { ok: false, message: '书签缺少 URL 配置' };
+    try {
+      await this.adapter.openUrl(tool.bookmark.url);
       return { ok: true, message: 'sys:opened' };
     } catch (err) {
       return { ok: false, message: (err as Error).message };

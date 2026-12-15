@@ -166,8 +166,11 @@ export class ProcessManager extends EventEmitter {
     return this.statuses.get(mod.id)!;
   }
 
-  /** 开始后台健康监测 */
-  startMonitoring(mod: Module): void {
+  /**
+   * 开始后台健康监测
+   * @param idle 空闲探测（非用户主动启动）：放长间隔，降低无谓轮询
+   */
+  startMonitoring(mod: Module, idle = false): void {
     this.stopMonitoring(mod.id);
     // 状态稳定化：偶发的单轮检查失败（网络抖动/慢响应）不应反复翻转状态。
     // 规则：从未就绪 → 保持启动中；已就绪后连续 2 轮失败 → 判异常；
@@ -191,6 +194,9 @@ export class ProcessManager extends EventEmitter {
         let nextStatus: RuntimeStatus;
         if (allHealthy) {
           nextStatus = 'running';
+        } else if (idle && !everHealthy) {
+          // 空闲探测（未由用户启动）检查不通过：就是"未启动"，不能显示为"启动中"
+          nextStatus = 'stopped';
         } else if (!everHealthy || prev?.status === 'starting') {
           nextStatus = 'starting';
         } else if (failStreak >= 2) {
@@ -212,7 +218,9 @@ export class ProcessManager extends EventEmitter {
       }
     };
     void tick();
-    const timer = setInterval(tick, this.pickInterval(mod.healthChecks));
+    // 空闲探测用长间隔（60s），用户主动启动后用检查项配置的间隔
+    const interval = idle ? 60000 : this.pickInterval(mod.healthChecks);
+    const timer = setInterval(tick, interval);
     this.timers.set(mod.id, timer);
   }
 
@@ -228,7 +236,7 @@ export class ProcessManager extends EventEmitter {
   async probeAll(modules: Module[]): Promise<void> {
     for (const mod of modules) {
       if (mod.healthChecks.length === 0) continue;
-      this.startMonitoring(mod);
+      this.startMonitoring(mod, true);
     }
   }
 

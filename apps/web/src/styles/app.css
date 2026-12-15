@@ -204,12 +204,20 @@
 }
 
 /* ============ 工具栏 / 搜索 ============ */
+/* 工具栏吸顶：列表较长时下拉也能直接操作右侧按钮
+   .content 有 padding-top: 32px，sticky 会停在距内容区顶部 32px 处，
+   导致工具栏上方露出一条缝并透出滚动文字；用负 top 抵消，让工具栏贴顶铺满 */
 .toolbar {
+  position: sticky;
+  top: -32px;
+  z-index: 20;
   display: flex;
   gap: 12px;
-  margin-bottom: 28px;
+  margin: -12px 0 16px;
+  padding: 12px 0;
   align-items: center;
   flex-wrap: wrap;
+  background: var(--bg);
 }
 
 .search-wrap {
@@ -1600,6 +1608,118 @@ textarea.cmd-input:focus {
   width: 480px;
 }
 
+/* ============ 批量删除模式 ============ */
+.batch-check {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.card.batch-selectable {
+  position: relative;
+}
+
+/* 卡片内勾选框放在右上角（批量模式下隐藏原工具按钮，避免误触） */
+.card .batch-check {
+  position: absolute;
+  top: 19px;
+  right: 19px;
+  z-index: 4;
+  width: 20px;
+  height: 20px;
+}
+
+.card.batch-selectable .card-tools {
+  display: none;
+}
+
+.card.batch-selected,
+.list-row.batch-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+/* 批量模式下隐藏行内操作按钮，只保留勾选 */
+.list-row.batch-selectable .list-actions {
+  display: none;
+}
+
+/* 批量模式下隐藏添加卡片但保留占位，避免布局高度变化导致滚动位置跳动 */
+.batch-mode .add-tile {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+}
+
+.batch-count {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* 批量分类：可搜索分类名输入（datalist 快速搜索 + 手动新分类） */
+.batch-category-field {
+  display: flex;
+  align-items: center;
+}
+
+.batch-category-input {
+  width: 200px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.batch-category-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.batch-category-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+/* 小屏时底部操作条不溢出 */
+@media (max-width: 560px) {
+  .batch-bar {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .batch-category-field {
+    flex: 1 1 100%;
+  }
+  .batch-category-input {
+    width: 100%;
+  }
+}
+
 /* ============ 更多操作下拉菜单 ============ */
 .menu-anchor {
   position: relative;
@@ -1773,6 +1893,26 @@ textarea.cmd-input:focus {
   resize: vertical !important;
 }
 
+.copy-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  min-height: 52px;
+}
+
+.copy-choice small {
+  margin-left: auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
 @media (max-width: 768px) {
   .form-grid { grid-template-columns: 1fr; }
   .step-fields { grid-template-columns: 1fr 1fr; }
@@ -1782,6 +1922,8 @@ textarea.cmd-input:focus {
 /* ============ 响应式 ============ */
 @media (max-width: 768px) {
   .content { padding: 24px 20px 40px; }
+  /* 与 .content 顶部内边距（24px）对应，保持工具栏贴顶无缝隙 */
+  .toolbar { top: -24px; }
   .topbar { padding: 0 20px; }
   .sidebar { width: var(--sidebar-w-collapsed); padding: 20px 12px; }
   .sidebar .brand-name,

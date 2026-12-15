@@ -22,6 +22,11 @@ export class WinAdapter implements PlatformAdapter {
     await execFileP('cmd', ['/c', 'start', '', path]);
   }
 
+  async openUrl(url: string): Promise<void> {
+    // 用 rundll32 调 ShellExecute 打开 URL，避免 cmd start 对 & % 等字符解析异常
+    await execFileP('rundll32', ['url.dll,FileProtocolHandler', url]);
+  }
+
   async openApp(appId: string): Promise<void> {
     // appId 为 exe 路径或已注册应用名
     await execFileP('cmd', ['/c', 'start', '', appId]);

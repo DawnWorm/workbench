@@ -17,6 +17,7 @@ export interface ToolInput {
   command?: Tool['command'];
   file?: Tool['file'];
   app?: Tool['app'];
+  bookmark?: Tool['bookmark'];
   pinned?: boolean;
   favorite?: boolean;
   category?: string;
@@ -118,6 +119,7 @@ export class ToolService {
     }
     if (input.file) tool.file = input.file;
     if (input.app) tool.app = input.app;
+    if (input.bookmark) tool.bookmark = input.bookmark;
     tool.runtimeOverride = await this.resolveOverride(input, input.command?.start.steps?.[0]);
     tool.pinned = input.pinned ?? false;
     tool.favorite = input.favorite ?? false;
@@ -145,6 +147,7 @@ export class ToolService {
       command: input.command ?? existing.command,
       file: input.file ?? existing.file,
       app: input.app ?? existing.app,
+      bookmark: input.bookmark ?? existing.bookmark,
     };
     this.validateByType(mergedType, mergedInput);
     const params = input.params !== undefined ? input.params : existing.command?.params;
@@ -171,6 +174,7 @@ export class ToolService {
     }
     if (mergedInput.file) updated.file = mergedInput.file;
     if (mergedInput.app) updated.app = mergedInput.app;
+    if (mergedInput.bookmark) updated.bookmark = mergedInput.bookmark;
     if (input.runtimeOverride !== undefined) {
       const step = mergedInput.command?.start.steps?.[0];
       updated.runtimeOverride = await this.resolveOverride(input, step) ?? undefined;
@@ -291,6 +295,9 @@ export class ToolService {
     }
     if (type === 'app' && !input.app?.appId) {
       throw new ValidationError('系统应用工具必须提供应用标识');
+    }
+    if (type === 'bookmark' && !input.bookmark?.url) {
+      throw new ValidationError('书签工具必须提供 URL');
     }
   }
 }

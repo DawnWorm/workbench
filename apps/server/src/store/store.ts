@@ -331,6 +331,7 @@ export class Store {
     if (t.command) payload.command = t.command;
     if (t.file) payload.file = t.file;
     if (t.app) payload.app = t.app;
+    if (t.bookmark) payload.bookmark = t.bookmark;
     if (t.runtimeOverride) payload.runtimeOverride = t.runtimeOverride;
     return payload;
   }
@@ -354,6 +355,12 @@ export class Store {
     if (payload.command) out.command = payload.command as Tool['command'];
     if (payload.file) out.file = payload.file as Tool['file'];
     if (payload.app) out.app = payload.app as Tool['app'];
+    if (payload.bookmark) out.bookmark = payload.bookmark as Tool['bookmark'];
+    // 兼容修复前导入的旧数据：bookmark 未持久化，URL 落在了 description 里（读取时迁移，写回后持久化）
+    else if (base.type === 'bookmark' && /^https?:\/\//i.test(base.description)) {
+      out.bookmark = { url: base.description };
+      out.description = '';
+    }
     if (payload.runtimeOverride) out.runtimeOverride = payload.runtimeOverride as Tool['runtimeOverride'];
     return out;
   }

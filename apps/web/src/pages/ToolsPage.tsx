@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Settings, Tool, ToolParam, ToolType, Step } from '@workbench/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
@@ -13,6 +13,7 @@ import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
 import { RuntimePreview } from '../components/runtime/RuntimePreview';
 import { AppPicker } from '../components/AppPicker';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
+import { CollapseAllButton } from '../components/CollapseAllButton';
 import { useDragReorder } from '../components/useDragReorder';
 import { appIdPlaceholder } from '../components/platform';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
@@ -42,6 +43,7 @@ import {
   IconDownload,
   IconUpload,
   IconMore,
+  IconBookmark,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -57,7 +59,8 @@ const EMPTY_STEP: Step = {
 export function ToolsPage() {
   const { t: tr } = useI18n();
   const typeLabel = (type: ToolType) =>
-    type === 'command' ? tr('tools.typeCommand') : type === 'file' ? tr('tools.typeFile') : tr('tools.typeApp');
+    type === 'command' ? tr('tools.typeCommand') : type === 'file' ? tr('tools.typeFile')
+      : type === 'bookmark' ? tr('tools.typeBookmark') : tr('tools.typeApp');
   const [tools, setTools] = useState<Tool[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Tool | null>(null);
@@ -89,10 +92,18 @@ export function ToolsPage() {
   const [exportSel, setExportSel] = useState<Set<string>>(new Set());
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState('');
-  const [importMode, setImportMode] = useState<'file' | 'paste'>('file');
+  const [importMode, setImportMode] = useState<'file' | 'paste' | 'bookmarks'>('file');
   const importFileRef = useRef<HTMLInputElement>(null);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
   const [cardMenuFor, setCardMenuFor] = useState<string | null>(null);
+  const [copyChoiceFor, setCopyChoiceFor] = useState<Tool | null>(null);
+  // 批量删除模式：所有工具可选，勾选后底部删除条二次确认
+  const [batchDeleteMode, setBatchDeleteMode] = useState(false);
+  const [batchSel, setBatchSel] = useState<Set<string>>(new Set());
+  // 批量分类模式（与批量删除互斥，共用勾选集合）
+  const [batchCategoryMode, setBatchCategoryMode] = useState(false);
+  const [batchCategoryInput, setBatchCategoryInput] = useState('');
+  const [batchCategoryTouched, setBatchCategoryTouched] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -137,13 +148,39 @@ export function ToolsPage() {
     } } : {}),
     ...(t.file ? { file: t.file } : {}),
     ...(t.app ? { app: t.app } : {}),
+    ...(t.bookmark ? { bookmark: t.bookmark } : {}),
     pinned: t.pinned ?? false,
     favorite: t.favorite ?? false,
     category: t.category,
   });
 
-  /** 复制工具：完整复制配置，名称加 backup 后缀，副本追加到列表末尾 */
-  const handleCopy = async (t: Tool) => {
+  /** 书签复制：弹窗选择「复制 URL」或「创建备份工具」 */
+  const handleCopy = (t: Tool) => {
+    if (t.type === 'bookmark') { setCopyChoiceFor(t); return; }
+    void doCopyTool(t);
+  };
+
+  /** 复制书签 URL 到剪贴板 */
+  const copyBookmarkUrl = async (t: Tool) => {
+    const url = t.bookmark?.url ?? '';
+    try {
+      await navigator.clipboard.writeText(url);
+      notify(tr('tools.copiedUrlToast'));
+    } catch {
+      // 剪贴板 API 不可用时回退到 execCommand
+      const el = document.createElement('textarea');
+      el.value = url;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+      notify(tr('tools.copiedUrlToast'));
+    }
+    setCopyChoiceFor(null);
+  };
+
+  /** 完整复制配置，名称加 backup 后缀，副本追加到列表末尾 */
+  const doCopyTool = async (t: Tool) => {
     const name = `${t.name} ${tr('tools.copySuffix')}`;
     try {
       await api.post('/api/tools', { ...toolPayload(t, name), pinned: false, favorite: false });
@@ -173,6 +210,58 @@ export function ToolsPage() {
     URL.revokeObjectURL(url);
     setShowExport(false);
     notify(tr('tools.exportSuccess', { count: selected.length }));
+  };
+
+  /** 解析浏览器导出的书签 HTML（Netscape Bookmark File 格式） */
+  const parseBookmarksHtml = (html: string): { name: string; url: string; folder?: string }[] => {
+    const out: { name: string; url: string; folder?: string }[] = [];
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const seen = new Set<string>();
+    // 用 A[HREF] 抓取全部书签，文件夹信息从最近父级 H3 取
+    doc.querySelectorAll('a[href]').forEach((a) => {
+      const url = a.getAttribute('href') ?? '';
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
+      seen.add(url);
+      const name = (a.textContent ?? '').trim() || url;
+      let folder: string | undefined;
+      const parent = a.closest('dl');
+      const h3 = parent?.parentElement?.querySelector('h3');
+      if (h3?.textContent?.trim()) folder = h3.textContent.trim();
+      out.push({ name, url, folder });
+    });
+    return out;
+  };
+
+  /** 导入浏览器书签 HTML：解析后批量创建书签工具 */
+  const doImportBookmarks = async () => {
+    if (!importText.trim()) { notify(tr('tools.invalidFormat')); return; }
+    const items = parseBookmarksHtml(importText);
+    if (items.length === 0) { notify(tr('tools.invalidFormat')); return; }
+    const existing = new Set(tools.map((t) => t.name));
+    let count = 0;
+    try {
+      for (const item of items) {
+        let name = item.name;
+        let n = 2;
+        while (existing.has(name)) name = `${item.name} ${tr('tools.copySuffix')} ${n++}`;
+        existing.add(name);
+        await api.post('/api/tools', {
+          name,
+          description: item.folder ?? '',
+          type: 'bookmark',
+          bookmark: { url: item.url, folder: item.folder, browser: 'browser' },
+          pinned: false,
+          favorite: false,
+        });
+        count += 1;
+      }
+      setShowImport(false);
+      setImportText('');
+      notify(tr('tools.importSuccess', { count }));
+      void load();
+    } catch (e) {
+      notify(tr('tools.importFail', { message: (e as Error).message }));
+    }
   };
 
   /** 导入：解析文本/文件，批量创建工具；重名自动加后缀 */
@@ -242,14 +331,14 @@ export function ToolsPage() {
         message: string;
         needsOpenWith?: boolean;
         openWithOptions?: { label: string; command: string }[];
-      }>(`/api/tools/${t.id}/execute`, args ? { args } : undefined);
+      }>(`/api/tools/${t.id}/execute`, args ? { args } : undefined, { noRetry: true });
       if (res.needsOpenWith && res.openWithOptions) {
         setOpenWithFor({ id: t.id, options: res.openWithOptions });
       }
       // 执行结果必须可见：成功/失败都提示，不再静默
       if (res.ok === false) {
         notify(`${t.name}: ${translateSys(res.message) || res.message}`);
-      } else if (t.type === 'command') {
+      } else if (t.type === 'command' || t.type === 'bookmark') {
         notify(`${t.name}: ${translateSys(res.message) || res.message}`);
       }
       // app 打开后稍等再查状态（应用启动需要时间），随后周期性轮询会持续校正
@@ -287,6 +376,98 @@ export function ToolsPage() {
     await load();
   };
 
+  // 进入/退出批量模式时保持当前滚动视角，避免列表因布局变化跳回
+  const scrollSnapshotRef = useRef<number | null>(null);
+  const captureScroll = () => {
+    const el = document.querySelector<HTMLElement>('.content');
+    scrollSnapshotRef.current = el ? el.scrollTop : null;
+  };
+  useLayoutEffect(() => {
+    const top = scrollSnapshotRef.current;
+    const el = document.querySelector<HTMLElement>('.content');
+    if (el && top != null) el.scrollTop = top;
+    scrollSnapshotRef.current = null;
+  }, [batchDeleteMode, batchCategoryMode]);
+
+  /** 进入批量删除模式（退出排序模式） */
+  const enterBatchDelete = () => {
+    captureScroll();
+    setSortMode(false);
+    setBatchCategoryMode(false);
+    setBatchSel(new Set());
+    setBatchDeleteMode(true);
+  };
+
+  const exitBatchDelete = () => {
+    captureScroll();
+    setBatchDeleteMode(false);
+    setBatchSel(new Set());
+  };
+
+  /** 进入批量分类模式（退出排序模式）；与批量删除共用勾选集合 */
+  const enterBatchCategory = () => {
+    captureScroll();
+    setSortMode(false);
+    setBatchDeleteMode(false);
+    setBatchSel(new Set());
+    setBatchCategoryInput('');
+    setBatchCategoryTouched(false);
+    setBatchCategoryMode(true);
+  };
+
+  const exitBatchCategory = () => {
+    captureScroll();
+    setBatchCategoryMode(false);
+    setBatchSel(new Set());
+  };
+
+  /** 批量分类默认值：按勾选顺序取第一个有分类的工具，用其分类名作默认值 */
+  const firstSelectedCategory =
+    [...batchSel]
+      .map((id) => tools.find((t) => t.id === id)?.category)
+      .find(Boolean) ?? '';
+  const batchCategoryValue = batchCategoryTouched ? batchCategoryInput : firstSelectedCategory;
+  /** 批量删除/分类共用选择态 */
+  const batchMode = batchDeleteMode || batchCategoryMode;
+
+  /** 批量分类：对勾选工具统一设置分类（无分类→新增，有分类→修改） */
+  const executeBatchCategory = async () => {
+    const name = batchCategoryValue.trim();
+    if (batchSel.size === 0 || !name) return;
+    const ids = [...batchSel];
+    try {
+      for (const id of ids) await api.put(`/api/tools/${id}`, { category: name });
+      exitBatchCategory();
+      notify(tr('tools.batchCategorized', { count: ids.length, category: name }));
+      await load();
+    } catch (e) {
+      alert(tr('common.opFailed', { message: (e as Error).message }));
+    }
+  };
+
+  const toggleBatchSel = (id: string) => {
+    setBatchSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  /** 批量删除确认后执行 */
+  const executeBatchDelete = async () => {
+    const ids = [...batchSel];
+    if (ids.length === 0) return;
+    if (!confirm(tr('common.confirmBatchDelete', { count: ids.length }))) return;
+    try {
+      for (const id of ids) await api.del(`/api/tools/${id}`);
+      exitBatchDelete();
+      notify(tr('tools.batchDeleted', { count: ids.length }));
+      await load();
+    } catch (e) {
+      alert(tr('common.opFailed', { message: (e as Error).message }));
+    }
+  };
+
   // 无分类时也要让置顶项排最前
   const filtered = sortByPinned(
     active ? tools.filter((t) => results.some((r) => r.kind === 'tool' && r.id === t.id)) : tools,
@@ -305,11 +486,21 @@ export function ToolsPage() {
   });
   // 最后一个仍展开的分组：添加卡片跟随它，保持网格连续排列
   const lastExpandedKey = groups.filter((g) => !collapsed[g.key]).pop()?.key ?? null;
+  // 全部折叠/展开：以当前可见分组为准
+  const allGroupsCollapsed = groups.length > 0 && groups.every((g) => collapsed[g.key]);
+  const toggleAllGroups = () => {
+    if (allGroupsCollapsed) {
+      setCollapsed({});
+    } else {
+      setCollapsed(Object.fromEntries(groups.map((g) => [g.key, true])));
+    }
+  };
 
 
   const toolIcon = (t: Tool) => {
     if (t.app?.icon) return <img src={t.app.icon} style={{ width: 20, height: 20 }} alt="" />;
-    const Icon = t.type === 'command' ? IconCommand : t.type === 'file' ? IconFolder : IconTools;
+    const Icon = t.type === 'command' ? IconCommand : t.type === 'file' ? IconFolder
+      : t.type === 'bookmark' ? IconBookmark : IconTools;
     return <Icon size={20} />;
   };
   const displayName = (t: Tool) => t.app?.displayName ?? t.name;
@@ -354,6 +545,7 @@ export function ToolsPage() {
     const running = Boolean(runningMap[t.id]);
     const disabled = running;
     const dp = itemProps(t.id, groupKey);
+    const selected = batchSel.has(t.id);
     return (
       <div
         className={[
@@ -361,17 +553,29 @@ export function ToolsPage() {
           disabled ? 'card-running st-running' : 'card-clickable',
           t.pinned ? 'card-pinned' : '',
           sortMode ? 'sortable' : '',
+          batchMode ? 'batch-selectable' : '',
+          batchMode && selected ? 'batch-selected' : '',
           dp.over ? 'drag-over' : '',
         ].filter(Boolean).join(' ')}
         key={`c-${t.id}`}
-        title={sortMode ? tr('modules.dragSort') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
-        onClick={sortMode || disabled ? undefined : () => handleExecute(t)}
+        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
+        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode || disabled ? undefined : () => handleExecute(t)}
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
         onDragOver={dp.onDragOver}
         onDrop={dp.onDrop}
         onDragEnd={dp.onDragEnd}
       >
+        {batchMode && (
+          <input
+            type="checkbox"
+            className="batch-check"
+            checked={selected}
+            onChange={() => toggleBatchSel(t.id)}
+            onClick={(e) => e.stopPropagation()}
+            aria-label={t.name}
+          />
+        )}
         <div className={`card-tools ${cardMenuFor === t.id ? 'menu-open' : ''}`} onClick={(e) => e.stopPropagation()}>
           <div className="menu-anchor">
             <button
@@ -438,6 +642,7 @@ export function ToolsPage() {
     const running = Boolean(runningMap[t.id]);
     const disabled = running;
     const dp = itemProps(t.id, groupKey);
+    const selected = batchSel.has(t.id);
     return (
       <div
         className={[
@@ -445,17 +650,29 @@ export function ToolsPage() {
           disabled ? 'st-running' : 'list-clickable',
           t.pinned ? 'row-pinned' : '',
           sortMode ? 'sortable' : '',
+          batchMode ? 'batch-selectable' : '',
+          batchMode && selected ? 'batch-selected' : '',
           dp.over ? 'drag-over' : '',
         ].filter(Boolean).join(' ')}
         key={`r-${t.id}`}
-        title={sortMode ? tr('modules.dragSort') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
-        onClick={sortMode || disabled ? undefined : () => handleExecute(t)}
+        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
+        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode || disabled ? undefined : () => handleExecute(t)}
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
         onDragOver={dp.onDragOver}
         onDrop={dp.onDrop}
         onDragEnd={dp.onDragEnd}
       >
+        {batchMode && (
+          <input
+            type="checkbox"
+            className="batch-check"
+            checked={selected}
+            onChange={() => toggleBatchSel(t.id)}
+            onClick={(e) => e.stopPropagation()}
+            aria-label={t.name}
+          />
+        )}
         <div className={`list-icon ${running ? 'has-running' : ''}`}>
           {toolIcon(t)}
           {running && <span className="status-dot running" title={tr('status.running')} />}
@@ -496,7 +713,7 @@ export function ToolsPage() {
   };
 
   return (
-    <div>
+    <div className={batchMode ? 'batch-mode' : undefined}>
       {notice && <div className="notice">{notice}</div>}
       <div className="toolbar">
         <div className="toolbar-spacer" />
@@ -525,6 +742,11 @@ export function ToolsPage() {
           count={favorites.length}
           open={favOpen}
           onToggle={() => setFavOpen((v) => !v)}
+        />
+        <CollapseAllButton
+          allCollapsed={allGroupsCollapsed}
+          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode}
+          onToggle={toggleAllGroups}
         />
         <div className="view-toggle" title={tr('common.toggleView')}>
           <button className={view === 'card' ? 'active' : ''} onClick={() => toggleView('card')} title={tr('common.cardView')}><IconCardView size={17} /></button>
@@ -556,6 +778,21 @@ export function ToolsPage() {
                   disabled={active || filtered.length < 2}
                 >
                   <IconSort size={16} /> {sortMode ? tr('common.finishSort') : tr('common.reorder')}
+                </button>
+                <div className="dropdown-sep" />
+                <button
+                  className={batchCategoryMode ? 'active' : ''}
+                  onClick={() => { setToolbarMenuOpen(false); batchCategoryMode ? exitBatchCategory() : enterBatchCategory(); }}
+                  disabled={tools.length === 0}
+                >
+                  <IconTag size={16} /> {batchCategoryMode ? tr('tools.batchCategoryExit') : tr('tools.batchCategory')}
+                </button>
+                <button
+                  className={`danger ${batchDeleteMode ? 'active' : ''}`}
+                  onClick={() => { setToolbarMenuOpen(false); batchDeleteMode ? exitBatchDelete() : enterBatchDelete(); }}
+                  disabled={tools.length === 0}
+                >
+                  <IconTrash size={16} /> {batchDeleteMode ? tr('tools.batchDeleteExit') : tr('tools.batchDelete')}
                 </button>
               </div>
             </>
@@ -763,6 +1000,9 @@ export function ToolsPage() {
               <button className={importMode === 'paste' ? 'active' : ''} onClick={() => setImportMode('paste')}>
                 {tr('tools.importPaste')}
               </button>
+              <button className={importMode === 'bookmarks' ? 'active' : ''} onClick={() => setImportMode('bookmarks')}>
+                <IconBookmark size={15} /> {tr('tools.importBookmarks')}
+              </button>
             </div>
             {importMode === 'file' ? (
               <div className="form-row">
@@ -777,6 +1017,23 @@ export function ToolsPage() {
                 />
                 {importText && <span className="transfer-count">{tr('tools.selectedCount', { count: 1 })}</span>}
               </div>
+            ) : importMode === 'bookmarks' ? (
+              <div className="form-row">
+                <label>{tr('tools.bookmarkHtmlFile')}</label>
+                <input
+                  type="file"
+                  accept=".html,.htm,text/html"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) setImportText(await file.text());
+                  }}
+                />
+                {importText && (
+                  <span className="transfer-count">
+                    {tr('tools.bookmarkParsed', { count: parseBookmarksHtml(importText).length })}
+                  </span>
+                )}
+              </div>
             ) : (
               <div className="form-row">
                 <textarea
@@ -790,8 +1047,80 @@ export function ToolsPage() {
             )}
             <div className="modal-footer">
               <button className="btn secondary" onClick={() => setShowImport(false)}>{tr('common.cancel')}</button>
-              <button className="btn" onClick={doImport} disabled={!importText.trim()}>
+              <button
+                className="btn"
+                onClick={importMode === 'bookmarks' ? doImportBookmarks : doImport}
+                disabled={!importText.trim()}
+              >
                 <IconUpload size={15} /> {tr('tools.importAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {batchDeleteMode && (
+        <div className="batch-bar" onClick={(e) => e.stopPropagation()}>
+          <span className="batch-count">{tr('tools.batchSelected', { count: batchSel.size })}</span>
+          <button className="btn small secondary" onClick={exitBatchDelete}>{tr('tools.batchDeleteExit')}</button>
+          <button
+            className="btn small danger"
+            onClick={executeBatchDelete}
+            disabled={batchSel.size === 0}
+          >
+            <IconTrash size={14} /> {tr('tools.batchDeleteAction', { count: batchSel.size })}
+          </button>
+        </div>
+      )}
+
+      {batchCategoryMode && (
+        <div className="batch-bar" onClick={(e) => e.stopPropagation()}>
+          <span className="batch-count">{tr('tools.batchSelected', { count: batchSel.size })}</span>
+          <div className="batch-category-field">
+            <input
+              className="batch-category-input"
+              list="wb-batch-category-options"
+              value={batchCategoryValue}
+              onChange={(e) => {
+                setBatchCategoryInput(e.target.value);
+                setBatchCategoryTouched(true);
+              }}
+              placeholder={tr('tools.batchCategoryPlaceholder')}
+              aria-label={tr('tools.batchCategory')}
+            />
+            <datalist id="wb-batch-category-options">
+              {[...new Set(tools.map((t) => t.category).filter(Boolean) as string[])].map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+          </div>
+          <button className="btn small secondary" onClick={exitBatchCategory}>{tr('tools.batchCategoryExit')}</button>
+          <button
+            className="btn small"
+            onClick={executeBatchCategory}
+            disabled={batchSel.size === 0 || !batchCategoryValue.trim()}
+          >
+            <IconTag size={14} /> {tr('tools.batchCategoryAction', { count: batchSel.size })}
+          </button>
+        </div>
+      )}
+
+      {copyChoiceFor && (
+        <div className="modal-overlay" onClick={() => setCopyChoiceFor(null)}>
+          <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{tr('tools.copyChoiceTitle')}</h3>
+              <button className="icon-btn" onClick={() => setCopyChoiceFor(null)} title={tr('common.close')}><IconClose size={18} /></button>
+            </div>
+            <p className="modal-desc">{tr('tools.copyChoiceDesc')}</p>
+            <div className="form">
+              <button className="btn secondary copy-choice" onClick={() => copyBookmarkUrl(copyChoiceFor)}>
+                <IconBookmark size={16} /> {tr('tools.copyUrl')}
+                <small>{copyChoiceFor.bookmark?.url}</small>
+              </button>
+              <button className="btn secondary copy-choice" onClick={() => { setCopyChoiceFor(null); void doCopyTool(copyChoiceFor); }}>
+                <IconCopy size={16} /> {tr('tools.copyTitle')}
+                <small>{copyChoiceFor.name} {tr('tools.copySuffix')}</small>
               </button>
             </div>
           </div>
@@ -826,6 +1155,9 @@ function ToolForm({
       : [{ ...EMPTY_STEP }],
   );
   const [filePath, setFilePath] = useState(initial?.file?.path ?? '');
+  const [bookmarkUrl, setBookmarkUrl] = useState(initial?.bookmark?.url ?? '');
+  const [bookmarkBrowser, setBookmarkBrowser] = useState(initial?.bookmark?.browser ?? '');
+  const [bookmarkFolder, setBookmarkFolder] = useState(initial?.bookmark?.folder ?? '');
   const [appId, setAppId] = useState(initial?.app?.appId ?? '');
   const [displayName, setDisplayName] = useState(initial?.app?.displayName ?? '');
   const [params, setParams] = useState<ToolParam[]>(() => initial?.command?.params ?? []);
@@ -890,6 +1222,16 @@ function ToolForm({
     } else if (type === 'app') {
       if (!appId.trim()) { setError(t('tools.appRequired')); return; }
       payload.app = { appId, displayName: displayName || undefined };
+    } else if (type === 'bookmark') {
+      const url = bookmarkUrl.trim();
+      if (!url) { setError(t('tools.urlRequired')); return; }
+      // 补齐协议，避免打开失败
+      const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+      payload.bookmark = {
+        url: normalized,
+        browser: bookmarkBrowser.trim() || undefined,
+        folder: bookmarkFolder.trim() || undefined,
+      };
     }
     setSaving(true);
     setError('');
@@ -929,6 +1271,7 @@ function ToolForm({
                 <option value="command">{t('tools.typeCommandLong')}</option>
                 <option value="file">{t('tools.typeFileLong')}</option>
                 <option value="app">{t('tools.typeAppLong')}</option>
+                <option value="bookmark">{t('tools.typeBookmarkLong')}</option>
               </select>
             </div>
           </div>
@@ -1006,6 +1349,33 @@ function ToolForm({
                 kinds={['folder', 'file']}
                 placeholder={t('tools.filePlaceholder')}
               />
+            </div>
+          )}
+
+          {type === 'bookmark' && (
+            <div className="form-section">
+              <div className="form-section-head"><div><span className="form-section-title">{t('tools.bookmarkSection')}</span><span className="form-section-hint">{t('tools.bookmarkHint')}</span></div></div>
+              <div className="form-row">
+                <label>{t('tools.bookmarkUrl')}</label>
+                <input
+                  value={bookmarkUrl}
+                  onChange={(e) => {
+                    setBookmarkUrl(e.target.value);
+                    autoFillMeta(e.target.value.replace(/^https?:\/\//i, '').split('/')[0] || e.target.value);
+                  }}
+                  placeholder="https://example.com"
+                />
+              </div>
+              <div className="form-grid">
+                <div className="form-row">
+                  <label>{t('tools.bookmarkBrowser')}</label>
+                  <input value={bookmarkBrowser} onChange={(e) => setBookmarkBrowser(e.target.value)} placeholder="Chrome / Edge / Firefox" />
+                </div>
+                <div className="form-row">
+                  <label>{t('tools.bookmarkFolder')}</label>
+                  <input value={bookmarkFolder} onChange={(e) => setBookmarkFolder(e.target.value)} placeholder={t('tools.bookmarkFolderPlaceholder')} />
+                </div>
+              </div>
             </div>
           )}
 
