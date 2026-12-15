@@ -332,6 +332,7 @@ export class Store {
     if (t.file) payload.file = t.file;
     if (t.app) payload.app = t.app;
     if (t.bookmark) payload.bookmark = t.bookmark;
+    if (t.risk) payload.risk = t.risk;
     if (t.runtimeOverride) payload.runtimeOverride = t.runtimeOverride;
     return payload;
   }
@@ -361,6 +362,7 @@ export class Store {
       out.bookmark = { url: base.description };
       out.description = '';
     }
+    if (payload.risk) out.risk = payload.risk as Tool['risk'];
     if (payload.runtimeOverride) out.runtimeOverride = payload.runtimeOverride as Tool['runtimeOverride'];
     return out;
   }

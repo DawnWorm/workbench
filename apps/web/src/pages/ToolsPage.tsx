@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Settings, Tool, ToolParam, ToolType, Step } from '@workbench/shared';
+import type { Settings, Tool, ToolParam, ToolType, RiskLevel, Step, ToolBatchItem } from '@workbench/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
 import { useToolRunning } from '../api/useToolRunning';
+import { useToolBatch } from '../api/useToolBatch';
 import { PathPickerInput } from '../components/PathPickerInput';
 import { PipelineEditor } from '../components/PipelineEditor';
 import { ToggleRow, CategoryInput } from '../components/ItemSettings';
@@ -11,6 +12,7 @@ import { ParamEditor } from '../components/runtime/ParamEditor';
 import { ParamPromptModal } from '../components/runtime/ParamPromptModal';
 import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
 import { RuntimePreview } from '../components/runtime/RuntimePreview';
+import { BatchExecuteModal, userParamsOf } from '../components/runtime/BatchExecuteModal';
 import { AppPicker } from '../components/AppPicker';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { CollapseAllButton } from '../components/CollapseAllButton';
@@ -45,6 +47,7 @@ import {
   IconUpload,
   IconMore,
   IconBookmark,
+  IconPlay,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -75,6 +78,8 @@ export function ToolsPage() {
   } | null>(null);
   const { results, search, active, clear } = useSearch();
   const { statuses: runningMap, refresh: refreshRunning } = useToolRunning();
+  // 批量执行：服务端队列 + WS 进度
+  const batch = useToolBatch();
   // 折叠状态：分类分组默认展开，用户可收起（记录已折叠的 key），按页面持久化
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadCollapsed('tools'));
   useEffect(() => {
@@ -108,6 +113,10 @@ export function ToolsPage() {
   const [batchCategoryMode, setBatchCategoryMode] = useState(false);
   const [batchCategoryInput, setBatchCategoryInput] = useState('');
   const [batchCategoryTouched, setBatchCategoryTouched] = useState(false);
+  // 批量执行模式（与批量删除/分类互斥，共用勾选集合）
+  const [batchExecuteMode, setBatchExecuteMode] = useState(false);
+  // 批量执行待填参数的工具列表（非空即打开参数弹窗）
+  const [batchExecList, setBatchExecList] = useState<Tool[] | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -153,6 +162,7 @@ export function ToolsPage() {
     ...(t.file ? { file: t.file } : {}),
     ...(t.app ? { app: t.app } : {}),
     ...(t.bookmark ? { bookmark: t.bookmark } : {}),
+    ...(t.risk ? { risk: t.risk } : {}),
     pinned: t.pinned ?? false,
     favorite: t.favorite ?? false,
     category: t.category,
@@ -391,7 +401,7 @@ export function ToolsPage() {
     const el = document.querySelector<HTMLElement>('.content');
     if (el && top != null) el.scrollTop = top;
     scrollSnapshotRef.current = null;
-  }, [batchDeleteMode, batchCategoryMode]);
+  }, [batchDeleteMode, batchCategoryMode, batchExecuteMode]);
 
   /** 进入批量删除模式（退出排序模式） */
   const enterBatchDelete = () => {
@@ -425,14 +435,80 @@ export function ToolsPage() {
     setBatchSel(new Set());
   };
 
+  /** 进入批量执行模式（退出排序/删除/分类模式） */
+  const enterBatchExecute = () => {
+    captureScroll();
+    setSortMode(false);
+    setBatchDeleteMode(false);
+    setBatchCategoryMode(false);
+    setBatchSel(new Set());
+    setBatchExecuteMode(true);
+  };
+
+  const exitBatchExecute = () => {
+    captureScroll();
+    setBatchExecuteMode(false);
+    setBatchSel(new Set());
+  };
+
+  /** 提交批量执行：服务端队列 + 全局并发上限，进度经 WS 回推 */
+  const runBatchExecute = async (list: Tool[], values: Record<string, string>) => {
+    const items: ToolBatchItem[] = list.map((t) => {
+      const params = userParamsOf(t);
+      if (params.length === 0) return { id: t.id };
+      const args: Record<string, string> = {};
+      for (const p of params) args[p.name] = values[p.name] ?? '';
+      return { id: t.id, args };
+    });
+    const names = Object.fromEntries(list.map((t) => [t.id, t.name]));
+    exitBatchExecute();
+    try {
+      const summary = await batch.start(items, names);
+      const failNames = Object.keys(summary.failures).map((id) => names[id] ?? id);
+      if (summary.fail === 0 && summary.cancelled === 0) {
+        notify(tr('tools.batchExecDone', { count: summary.ok }));
+      } else {
+        let msg = tr('tools.batchExecPartial', { ok: summary.ok, fail: summary.fail });
+        if (summary.cancelled > 0) {
+          msg += ` · ${tr('tools.batchExecCancelled', { count: summary.cancelled })}`;
+        }
+        if (failNames.length > 0) {
+          msg += ` · ${tr('tools.batchExecFailList', { list: failNames.join(', ') })}`;
+        }
+        notify(msg);
+      }
+      // app 打开后稍等再查状态，随后周期性轮询会持续校正
+      if (list.some((t) => t.type === 'app')) {
+        setTimeout(() => void refreshRunning(), 1200);
+        setTimeout(() => void refreshRunning(), 3500);
+      }
+    } catch (e) {
+      notify(tr('common.opFailed', { message: (e as Error).message }));
+    }
+  };
+
+  /** 点击「执行选中」：有需填参数的工具则先弹窗收集，否则直接提交 */
+  const startBatchExecute = () => {
+    if (batch.running) return;
+    const list = [...batchSel]
+      .map((id) => tools.find((t) => t.id === id))
+      .filter((t): t is Tool => Boolean(t));
+    if (list.length === 0) return;
+    if (list.some((t) => userParamsOf(t).length > 0)) {
+      setBatchExecList(list);
+    } else {
+      void runBatchExecute(list, {});
+    }
+  };
+
   /** 批量分类默认值：按勾选顺序取第一个有分类的工具，用其分类名作默认值 */
   const firstSelectedCategory =
     [...batchSel]
       .map((id) => tools.find((t) => t.id === id)?.category)
       .find(Boolean) ?? '';
   const batchCategoryValue = batchCategoryTouched ? batchCategoryInput : firstSelectedCategory;
-  /** 批量删除/分类共用选择态 */
-  const batchMode = batchDeleteMode || batchCategoryMode;
+  /** 批量删除/分类/执行共用选择态 */
+  const batchMode = batchDeleteMode || batchCategoryMode || batchExecuteMode;
 
   /** 批量分类：对勾选工具统一设置分类（无分类→新增，有分类→修改） */
   const executeBatchCategory = async () => {
@@ -508,6 +584,26 @@ export function ToolsPage() {
     return <Icon size={20} />;
   };
   const displayName = (t: Tool) => t.app?.displayName ?? t.name;
+
+  /** 操作按钮文案：命令=执行，应用=启动，文件/书签=打开 */
+  const actionLabel = (t: Tool, running: boolean) => {
+    if (t.type === 'command') return running ? tr('common.executeDone') : tr('common.execute');
+    if (t.type === 'app') return running ? tr('common.opened') : tr('common.start');
+    return running ? tr('common.opened') : tr('common.open');
+  };
+
+  const riskLabel = (r: RiskLevel) =>
+    r === 'high' ? tr('tools.riskHigh') : r === 'medium' ? tr('tools.riskMedium') : tr('tools.riskLow');
+
+  /** 危险程度标识：未设置则不渲染 */
+  const riskBadge = (t: Tool) => {
+    if (!t.risk) return null;
+    return (
+      <span className={`flag flag-risk risk-${t.risk}`} title={`${tr('tools.riskLabel')}: ${riskLabel(t.risk)}`}>
+        <span className="risk-dot" /> {riskLabel(t.risk)}
+      </span>
+    );
+  };
 
   /** 已个性化工具显示锁标；全局版本比锁定时更新时提示可查看差异 */
   const runtimeBadge = (t: Tool) => {
@@ -630,11 +726,12 @@ export function ToolsPage() {
             )}
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
             {runtimeBadge(t)}
+            {riskBadge(t)}
             {t.favorite && <span className="flag flag-fav" title={tr('common.favorite')}><IconStar size={12} />{tr('common.favorite')}</span>}
           </span>
           <div className="card-actions" onClick={(e) => e.stopPropagation()}>
             <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
-              <IconExternal size={14} /> {running ? tr('common.opened') : tr('common.open')}
+              <IconExternal size={14} /> {actionLabel(t, running)}
             </button>
           </div>
         </div>
@@ -691,13 +788,14 @@ export function ToolsPage() {
             )}
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
             {runtimeBadge(t)}
+            {riskBadge(t)}
             {t.favorite && <IconStar size={13} className="inline-star" />}
           </div>
           <div className="list-desc">{t.description || tr('common.noDescription')}</div>
         </div>
         <div className="list-actions" onClick={(e) => e.stopPropagation()}>
           <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
-            <IconExternal size={14} /> {running ? tr('common.opened') : tr('common.open')}
+            <IconExternal size={14} /> {actionLabel(t, running)}
           </button>
           <span className="list-tools">
             <button
@@ -784,6 +882,13 @@ export function ToolsPage() {
                   <IconSort size={16} /> {sortMode ? tr('common.finishSort') : tr('common.reorder')}
                 </button>
                 <div className="dropdown-sep" />
+                <button
+                  className={batchExecuteMode ? 'active' : ''}
+                  onClick={() => { setToolbarMenuOpen(false); batchExecuteMode ? exitBatchExecute() : enterBatchExecute(); }}
+                  disabled={tools.length === 0}
+                >
+                  <IconPlay size={16} /> {batchExecuteMode ? tr('tools.batchExecuteExit') : tr('tools.batchExecute')}
+                </button>
                 <button
                   className={batchCategoryMode ? 'active' : ''}
                   onClick={() => { setToolbarMenuOpen(false); batchCategoryMode ? exitBatchCategory() : enterBatchCategory(); }}
@@ -1109,6 +1214,73 @@ export function ToolsPage() {
         </div>
       )}
 
+      {batchExecuteMode && (
+        <div className="batch-bar" onClick={(e) => e.stopPropagation()}>
+          <span className="batch-count">{tr('tools.batchSelected', { count: batchSel.size })}</span>
+          <button className="btn small secondary" onClick={exitBatchExecute}>{tr('tools.batchExecuteExit')}</button>
+          <button
+            className="btn small"
+            onClick={startBatchExecute}
+            disabled={batchSel.size === 0 || batch.running}
+          >
+            <IconPlay size={14} /> {tr('tools.batchExecuteAction', { count: batchSel.size })}
+          </button>
+        </div>
+      )}
+
+      {batch.running && (
+        <div className="batch-bar" onClick={(e) => e.stopPropagation()}>
+          <span className="batch-count">
+            {tr('tools.batchExecProgress', {
+              done: batch.done,
+              total: batch.total,
+              name: batch.current || '—',
+            })}
+          </span>
+          <button className="btn small secondary" onClick={() => void batch.cancel()}>
+            {tr('tools.batchExecCancel')}
+          </button>
+        </div>
+      )}
+
+      {batchExecList && (
+        <BatchExecuteModal
+          tools={batchExecList.filter((t) => userParamsOf(t).length > 0)}
+          totalCount={batchExecList.length}
+          initial={(() => {
+            const seed: Record<string, string> = {};
+            for (const t of batchExecList) {
+              try {
+                const stored = JSON.parse(
+                  localStorage.getItem(`wb:tool-params:${t.id}`) ?? '{}',
+                ) as Record<string, string>;
+                for (const [k, v] of Object.entries(stored)) {
+                  if (seed[k] === undefined) seed[k] = v;
+                }
+              } catch {
+                /* 忽略损坏的缓存 */
+              }
+            }
+            return seed;
+          })()}
+          onSubmit={(values, remember) => {
+            if (remember) {
+              for (const t of batchExecList) {
+                const params = userParamsOf(t);
+                if (params.length === 0) continue;
+                const args: Record<string, string> = {};
+                for (const p of params) args[p.name] = values[p.name] ?? '';
+                localStorage.setItem(`wb:tool-params:${t.id}`, JSON.stringify(args));
+              }
+            }
+            const list = batchExecList;
+            setBatchExecList(null);
+            void runBatchExecute(list, values);
+          }}
+          onClose={() => setBatchExecList(null)}
+        />
+      )}
+
       {copyChoiceFor && (
         <div className="modal-overlay" onClick={() => setCopyChoiceFor(null)}>
           <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
@@ -1152,6 +1324,7 @@ function ToolForm({
   const [pinned, setPinned] = useState(initial?.pinned ?? false);
   const [favorite, setFavorite] = useState(initial?.favorite ?? false);
   const [category, setCategory] = useState(initial?.category ?? '');
+  const [risk, setRisk] = useState<RiskLevel | ''>(initial?.risk ?? '');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [startSteps, setStartSteps] = useState<Step[]>(
     initial?.command?.start.steps.length
@@ -1210,6 +1383,8 @@ function ToolForm({
       pinned,
       favorite,
       category: category.trim() || undefined,
+      // 空字符串表示清除危险程度（不设置）
+      risk: risk || null,
     };
     if (type === 'command') {
       const steps = startSteps.filter((s) => s.command.trim());
@@ -1298,6 +1473,47 @@ function ToolForm({
               <ToggleRow icon="star" title={t('modules.favTitle')} desc={t('tools.favDesc')} checked={favorite} onChange={setFavorite} accent="warning" />
             </div>
             <CategoryInput value={category} onChange={setCategory} existing={existingCategories} />
+            <div className="form-row risk-field">
+              <label>{t('tools.riskLabel')}</label>
+              <div className="risk-options" role="radiogroup" aria-label={t('tools.riskLabel')}>
+                <button
+                  type="button"
+                  className={`risk-option risk-none ${risk === '' ? 'active' : ''}`}
+                  onClick={() => setRisk('')}
+                  role="radio"
+                  aria-checked={risk === ''}
+                >
+                  <span className="risk-dot" /> {t('tools.riskNone')}
+                </button>
+                <button
+                  type="button"
+                  className={`risk-option risk-low ${risk === 'low' ? 'active' : ''}`}
+                  onClick={() => setRisk('low')}
+                  role="radio"
+                  aria-checked={risk === 'low'}
+                >
+                  <span className="risk-dot" /> {t('tools.riskLow')}
+                </button>
+                <button
+                  type="button"
+                  className={`risk-option risk-medium ${risk === 'medium' ? 'active' : ''}`}
+                  onClick={() => setRisk('medium')}
+                  role="radio"
+                  aria-checked={risk === 'medium'}
+                >
+                  <span className="risk-dot" /> {t('tools.riskMedium')}
+                </button>
+                <button
+                  type="button"
+                  className={`risk-option risk-high ${risk === 'high' ? 'active' : ''}`}
+                  onClick={() => setRisk('high')}
+                  role="radio"
+                  aria-checked={risk === 'high'}
+                >
+                  <span className="risk-dot" /> {t('tools.riskHigh')}
+                </button>
+              </div>
+            </div>
           </div>
 
           {type === 'command' && (

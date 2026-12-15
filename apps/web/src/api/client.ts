@@ -74,4 +74,18 @@ export const api = {
     request<T>(`/api/apps${refresh ? '?refresh=1' : ''}`, { noRetry: true }),
   /** 批量查询 app 类型工具的运行状态 */
   toolsRunning: <T>() => request<T>('/api/tools-running', { noRetry: true }),
+  /** 提交批量执行（服务端队列 + 全局并发上限） */
+  batchExecute: <T>(items: { id: string; args?: Record<string, string> }[]) =>
+    request<T>('/api/tools/batch-execute', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+      noRetry: true,
+    }),
+  /** 取消批次中尚未开始的项（带空 body，避免 Fastify 对无 Content-Type 的 POST 报 415） */
+  cancelBatch: <T>(batchId: string) =>
+    request<T>(`/api/tools/batch-execute/${encodeURIComponent(batchId)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+      noRetry: true,
+    }),
 };

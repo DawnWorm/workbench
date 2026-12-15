@@ -191,6 +191,9 @@ export interface Module {
 /** 工具类型 */
 export type ToolType = 'command' | 'file' | 'app' | 'bookmark';
 
+/** 工具危险程度：高 / 中 / 低；未设置则不标识 */
+export type RiskLevel = 'high' | 'medium' | 'low';
+
 /** 工具 */
 export interface Tool {
   id: string;
@@ -231,6 +234,8 @@ export interface Tool {
     /** 图标（可选，base64 或路径） */
     icon?: string;
   };
+  /** 危险程度（高/中/低）；未设置则不显示标识 */
+  risk?: RiskLevel;
   /** 是否置顶（置顶项排最前并醒目标识） */
   pinned?: boolean;
   /** 是否收藏（显示在工具页顶部收藏栏） */
@@ -321,10 +326,40 @@ export interface ApiError {
   details?: unknown;
 }
 
+/** 批量执行单项 */
+export interface ToolBatchItem {
+  id: string;
+  args?: Record<string, string>;
+}
+
+/** 批量执行进度（WS 推送） */
+export interface ToolBatchProgress {
+  batchId: string;
+  done: number;
+  total: number;
+  /** 刚完成的工具 id */
+  id: string;
+  ok: boolean;
+  /** 失败 / 取消 / 超时说明（成功时为空） */
+  message?: string;
+  /** 该项是否被取消（未执行） */
+  cancelled?: boolean;
+}
+
+/** 批量执行提交结果 */
+export interface ToolBatchStartResult {
+  batchId: string;
+  /** 已入队数量 */
+  queued: number;
+  /** 去重 / 跳过数量 */
+  skipped: number;
+}
+
 /** WebSocket 事件 */
 export type WsEvent =
   | { type: 'status'; payload: ModuleStatus }
-  | { type: 'hello'; payload: { serverTime: number } };
+  | { type: 'hello'; payload: { serverTime: number } }
+  | { type: 'tool.batch'; payload: ToolBatchProgress };
 
 /** 搜索查询参数 */
 export interface SearchQuery {

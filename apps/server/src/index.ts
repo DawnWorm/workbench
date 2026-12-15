@@ -8,6 +8,8 @@ import { Store } from './store/store.js';
 import { ModuleService } from './services/module.service.js';
 import { ToolService } from './services/tool.service.js';
 import { ToolExecutor } from './services/tool.executor.js';
+import { ToolExecutionGate } from './services/tool.gate.js';
+import { ToolBatchService } from './services/tool.batch.js';
 import { SettingsService } from './services/settings.service.js';
 import { AgentService } from './services/agent.service.js';
 import { AgentSessionHistoryService } from './services/agent-session.service.js';
@@ -22,7 +24,7 @@ import { registerToolRoutes } from './routes/tool.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
-import type { ModuleStatus } from '@workbench/shared';
+import type { ModuleStatus, ToolBatchProgress } from '@workbench/shared';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -51,7 +53,19 @@ async function main(): Promise<void> {
   const moduleService = new ModuleService(store);
   const settingsService = new SettingsService(store);
   const toolService = new ToolService(store, settingsService);
-  const toolExecutor = new ToolExecutor(platform, settingsService, path.join(config.dataDir, 'logs'));
+  // 全局执行闸门：单点与批量共享同一并发上限
+  const toolGate = new ToolExecutionGate(config.toolExecConcurrency);
+  const toolExecutor = new ToolExecutor(
+    platform,
+    settingsService,
+    path.join(config.dataDir, 'logs'),
+    toolGate,
+  );
+  const toolBatch = new ToolBatchService(toolService, toolExecutor, {
+    concurrency: config.toolExecConcurrency,
+    queueMax: config.toolExecQueueMax,
+    timeoutMs: config.toolExecBatchTimeoutMs,
+  });
   const processManager = new ProcessManager(
     platform,
     path.join(config.dataDir, 'logs'),
@@ -100,7 +114,7 @@ async function main(): Promise<void> {
 
   // 路由
   registerModuleRoutes(app, moduleService, processManager);
-  registerToolRoutes(app, toolService, toolExecutor);
+  registerToolRoutes(app, toolService, toolExecutor, toolBatch);
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform);
   registerPickerRoutes(app, platform);
   registerAgentRoutes(app, agentService, agentHistory, store);
@@ -121,8 +135,18 @@ async function main(): Promise<void> {
         }
       };
       processManager.on('status', onStatus);
+
+      // 批量执行进度：逐项推送，前端按 batchId 过滤
+      const onBatch = (payload: ToolBatchProgress) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'tool.batch', payload }));
+        }
+      };
+      toolBatch.on('progress', onBatch);
+
       socket.on('close', () => {
         processManager.off('status', onStatus);
+        toolBatch.off('progress', onBatch);
       });
     });
   });

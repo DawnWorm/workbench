@@ -10,6 +10,7 @@ import { resolveForTool } from './runtime.resolver.js';
 import { validateParamValues } from './param.validator.js';
 import { applyPipelineVariants } from '../engine/step.variant.js';
 import { preflightSteps } from './shell.preflight.js';
+import type { ToolExecutionGate } from './tool.gate.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -40,11 +41,24 @@ export class ToolExecutor {
     private readonly adapter: PlatformAdapter,
     private readonly settings: SettingsService,
     private readonly logDir?: string,
+    /** 全局执行闸门：限制同时启动的工具数（可选，便于测试与独立使用） */
+    private readonly gate?: ToolExecutionGate,
   ) {
     this.runner = new PipelineRunner(adapter, logDir);
   }
 
   async execute(tool: Tool, input: ExecuteInput = {}): Promise<OpenResult> {
+    if (!this.gate) return this.dispatch(tool, input);
+    // 所有入口（单点 / 批量 / 多页面）共用同一并发上限
+    await this.gate.acquire();
+    try {
+      return await this.dispatch(tool, input);
+    } finally {
+      this.gate.release();
+    }
+  }
+
+  private async dispatch(tool: Tool, input: ExecuteInput): Promise<OpenResult> {
     switch (tool.type) {
       case 'command':
         return this.executeCommand(tool, input.args);

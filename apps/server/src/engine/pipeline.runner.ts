@@ -39,9 +39,25 @@ function spawnForegroundWindow(cmd: string, args: string[], cwd: string | undefi
   // 包装文件放在项目 .run 目录（而非系统 Temp）：本机策略对 Temp 目录启动的进程有限制
   const runDir = path.resolve(process.cwd(), '.run');
   fs.mkdirSync(runDir, { recursive: true });
+  // 清理历史遗留文件：只删较早的，避免误删正在执行的脚本。
+  // 注意：不能在启动后定时删除，新窗口冷启动 PowerShell 可能慢于定时器，
+  // 脚本被提前删掉会让窗口报「-File 参数指定的 .ps1 不存在」。
+  try {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    for (const name of fs.readdirSync(runDir)) {
+      if (!name.startsWith('wb-fg-')) continue;
+      const f = path.join(runDir, name);
+      try {
+        if (fs.statSync(f).mtimeMs < cutoff) fs.unlinkSync(f);
+      } catch {
+        /* 忽略单个文件清理失败 */
+      }
+    }
+  } catch {
+    /* 忽略目录读取失败 */
+  }
   const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const wrapper = path.join(runDir, `wb-fg-${stamp}.cmd`);
-  const cleanup: string[] = [wrapper];
 
   const exe = path.basename(cmd).toLowerCase().replace(/\.exe$/, '');
   const idx = args.indexOf('-Command');
@@ -50,12 +66,11 @@ function spawnForegroundWindow(cmd: string, args: string[], cwd: string | undefi
     // 内联 PowerShell：写成 .ps1 用 -File 执行（不用 -EncodedCommand，会被策略静默跳过）
     const script = path.join(runDir, `wb-fg-${stamp}.ps1`);
     fs.writeFileSync(script, `\uFEFF${args[idx + 1]}`, 'utf8');
-    cleanup.push(script);
     const rest = args.filter((_, i) => i !== idx && i !== idx + 1);
     const restLine = rest
       .map((a) => (/[\s]/.test(String(a)) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)))
       .join(' ');
-    cmdLine = [cmd, restLine, `-File "${script}"`].filter(Boolean).join(' ').replace(/%/g, '%%');
+    cmdLine = [cmd, restLine, '-ExecutionPolicy Bypass', `-File "${script}"`].filter(Boolean).join(' ').replace(/%/g, '%%');
   } else {
     const argLine = args
       .map((a) => (/[\s]/.test(String(a)) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)))
@@ -73,9 +88,6 @@ function spawnForegroundWindow(cmd: string, args: string[], cwd: string | undefi
     // 必须用 pipe：本机策略会对 stdio:'ignore' 的隐藏进程拒绝创建子进程（exit 5）
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  launcher.on('exit', () =>
-    setTimeout(() => { for (const f of cleanup) { try { fs.unlinkSync(f); } catch {} } }, 3000).unref(),
-  );
   return launcher;
 }
 

@@ -563,6 +563,32 @@
   padding: 0 7px;
 }
 
+/* 危险程度标识（红=高 / 黄=中 / 绿=低） */
+.flag-risk {
+  padding: 0 7px;
+}
+.flag-risk .risk-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.flag-risk.risk-high {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.flag-risk.risk-high .risk-dot { background: var(--danger); }
+.flag-risk.risk-medium {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.flag-risk.risk-medium .risk-dot { background: var(--warning); }
+.flag-risk.risk-low {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.flag-risk.risk-low .risk-dot { background: var(--success); }
+
 /* 置顶卡片：左侧强调条 */
 .card-pinned {
   border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
@@ -626,6 +652,74 @@
   width: 36px;
   height: 36px;
   border-radius: 10px;
+}
+
+/* ============ 危险程度单选 ============ */
+.risk-field {
+  margin-top: 12px;
+}
+
+.risk-options {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.risk-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.risk-option:hover {
+  border-color: var(--border-strong);
+}
+
+.risk-option .risk-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.risk-option.risk-low .risk-dot { background: var(--success); }
+.risk-option.risk-medium .risk-dot { background: var(--warning); }
+.risk-option.risk-high .risk-dot { background: var(--danger); }
+
+.risk-option.risk-low.active {
+  border-color: var(--success);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.risk-option.risk-medium.active {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.risk-option.risk-high.active {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.risk-option.risk-none.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+@media (max-width: 560px) {
+  .risk-options { grid-template-columns: repeat(2, 1fr); }
 }
 
 /* ============ 设置开关行 ============ */
@@ -1673,6 +1767,26 @@ textarea.cmd-input:focus {
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
+}
+
+/* 批量执行：按工具分组的参数区块 */
+.batch-exec-tool {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.batch-exec-tool:first-of-type {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.batch-exec-tool-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
 }
 
 /* 批量分类：可搜索分类名输入（datalist 快速搜索 + 手动新分类） */

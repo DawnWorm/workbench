@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { RuntimeKind } from '@workbench/shared';
+import type { RuntimeKind, ToolBatchItem } from '@workbench/shared';
 import type { ToolService } from '../services/tool.service.js';
 import type { ToolExecutor } from '../services/tool.executor.js';
+import type { ToolBatchService } from '../services/tool.batch.js';
 import type { RuntimeSyncSelections, ToolInput } from '../services/tool.service.js';
+import { AppError } from '../errors.js';
 import { detectInterpreter, listInterpreters } from '../services/runtime.detector.js';
 import { inspectParams } from '../services/param.inspector.js';
 import { probeHelp } from '../services/param.help.js';
@@ -12,6 +14,7 @@ export function registerToolRoutes(
   app: FastifyInstance,
   toolService: ToolService,
   toolExecutor: ToolExecutor,
+  toolBatch: ToolBatchService,
 ): void {
   app.get('/api/tools', async () => toolService.list());
 
@@ -40,6 +43,23 @@ export function registerToolRoutes(
     const tool = toolService.get(req.params.id);
     return toolExecutor.execute(tool, { args: req.body?.args });
   });
+
+  // 批量执行：入队后按全局并发上限执行，进度经 /ws 推送
+  app.post<{ Body: { items?: ToolBatchItem[] } }>('/api/tools/batch-execute', async (req) => {
+    const items = req.body?.items;
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new AppError('EMPTY_BATCH', 'sys:emptyBatch', 400);
+    }
+    return toolBatch.start(items);
+  });
+
+  // 取消批次：仅取消尚未开始的项，已启动进程不杀
+  app.post<{ Params: { batchId: string } }>(
+    '/api/tools/batch-execute/:batchId/cancel',
+    async (req) => {
+      return { cancelled: toolBatch.cancel(req.params.batchId) };
+    },
+  );
 
   // 运行时预览：当前生效值 vs 按系统默认重新解析的值
   app.post<{ Params: { id: string } }>('/api/tools/:id/runtime/preview', async (req) => {

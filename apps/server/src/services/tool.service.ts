@@ -18,6 +18,8 @@ export interface ToolInput {
   file?: Tool['file'];
   app?: Tool['app'];
   bookmark?: Tool['bookmark'];
+  /** 危险程度：undefined=保持，null=清除（不设置） */
+  risk?: Tool['risk'] | null;
   pinned?: boolean;
   favorite?: boolean;
   category?: string;
@@ -121,6 +123,7 @@ export class ToolService {
     if (input.app) tool.app = input.app;
     if (input.bookmark) tool.bookmark = input.bookmark;
     tool.runtimeOverride = await this.resolveOverride(input, input.command?.start.steps?.[0]);
+    tool.risk = input.risk ?? undefined;
     tool.pinned = input.pinned ?? false;
     tool.favorite = input.favorite ?? false;
     tool.category = input.category?.trim() || undefined;
@@ -149,6 +152,7 @@ export class ToolService {
       app: input.app ?? existing.app,
       bookmark: input.bookmark ?? existing.bookmark,
     };
+    const risk = input.risk !== undefined ? input.risk : existing.risk;
     this.validateByType(mergedType, mergedInput);
     const params = input.params !== undefined ? input.params : existing.command?.params;
     validateParamSchema(params);
@@ -181,6 +185,7 @@ export class ToolService {
     } else {
       updated.runtimeOverride = existing.runtimeOverride;
     }
+    updated.risk = risk ?? undefined;
     updated.pinned = input.pinned ?? existing.pinned ?? false;
     updated.favorite = input.favorite ?? existing.favorite ?? false;
     updated.category = input.category !== undefined
