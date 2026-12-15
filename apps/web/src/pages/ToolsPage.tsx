@@ -17,6 +17,7 @@ import { CollapseAllButton } from '../components/CollapseAllButton';
 import { useDragReorder } from '../components/useDragReorder';
 import { appIdPlaceholder } from '../components/platform';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
+import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import { useI18n, translateSys } from '../i18n';
 import {
@@ -74,8 +75,11 @@ export function ToolsPage() {
   } | null>(null);
   const { results, search, active, clear } = useSearch();
   const { statuses: runningMap, refresh: refreshRunning } = useToolRunning();
-  // 折叠状态：分类分组默认展开，用户可收起（记录已折叠的 key）
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // 折叠状态：分类分组默认展开，用户可收起（记录已折叠的 key），按页面持久化
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadCollapsed('tools'));
+  useEffect(() => {
+    saveCollapsed('tools', collapsed);
+  }, [collapsed]);
   const toggleCollapse = (key: string) =>
     setCollapsed((c) => ({ ...c, [key]: !c[key] }));
   // 收藏区展开状态（共享 hook）

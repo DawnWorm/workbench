@@ -11,6 +11,7 @@ import type {
 import { agentsApi } from '../api/agents';
 import { api } from '../api/client';
 import { useAgentChat } from '../agent/useAgentChat';
+import { onApplyAgentSettings } from '../agent/agentSettingsBus';
 import { ChatItemView } from '../components/agent/ChatItemView';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { useI18n, type Translate } from '../i18n';
@@ -127,24 +128,32 @@ export function AgentPage() {
     return () => clearInterval(timer);
   }, [running]);
 
+  /** 载入设置 + 智能体探测（初始化与「立即生效」共用） */
+  const reloadSettings = useCallback(async () => {
+    try {
+      const [s, list] = await Promise.all([agentsApi.getSettings(), agentsApi.list()]);
+      setSettings(s);
+      setAgents(list.agents);
+      setCwd(s.agent?.defaultCwd || undefined);
+    } catch (err) {
+      setBootError((err as Error).message);
+    }
+  }, []);
+
   // 初始化：设置 + 探测
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const [s, list] = await Promise.all([agentsApi.getSettings(), agentsApi.list()]);
-        if (!alive) return;
-        setSettings(s);
-        setAgents(list.agents);
-        setCwd(s.agent?.defaultCwd || undefined);
-      } catch (err) {
-        if (alive) setBootError((err as Error).message);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
+    void reloadSettings();
+  }, [reloadSettings]);
+
+  // 设置页请求「立即生效」：重载设置并开启新会话（模型/权限/智能体随之更新）
+  useEffect(
+    () =>
+      onApplyAgentSettings(() => {
+        reset();
+        void reloadSettings();
+      }),
+    [reset, reloadSettings],
+  );
 
   // 选中智能体变化 → 拉选项，并把默认值带到选择器
   useEffect(() => {

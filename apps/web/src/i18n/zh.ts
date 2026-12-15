@@ -153,6 +153,8 @@ export const zh = {
       modelCount: '{count} 个可用模型',
       customModelHint: '可手动输入模型名',
       savingLabel: '保存中…',
+      applyNowAsk: '设置已保存，是否立即生效？',
+      applyNowConfirm: '立即生效会新增会话，当前对话将被清空。是否继续？',
     },
   },
 

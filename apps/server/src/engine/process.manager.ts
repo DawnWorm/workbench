@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
-import type { Module, ModuleStatus, RuntimeStatus, HealthCheck } from '@workbench/shared';
+import { IDLE_PROBE_INTERVAL_MS, type Module, type ModuleStatus, type RuntimeStatus, type HealthCheck } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner } from './pipeline.runner.js';
 import { which } from '../services/runtime.detector.js';
@@ -218,8 +218,8 @@ export class ProcessManager extends EventEmitter {
       }
     };
     void tick();
-    // 空闲探测用长间隔（60s），用户主动启动后用检查项配置的间隔
-    const interval = idle ? 60000 : this.pickInterval(mod.healthChecks);
+    // 空闲探测用长间隔，用户主动启动后用检查项配置的间隔
+    const interval = idle ? IDLE_PROBE_INTERVAL_MS : this.pickInterval(mod.healthChecks);
     const timer = setInterval(tick, interval);
     this.timers.set(mod.id, timer);
   }

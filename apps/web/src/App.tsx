@@ -114,6 +114,7 @@ export function App() {
   const { navPosition } = useTheme();
   const location = useLocation();
   const isAgent = location.pathname === '/agent' || location.pathname === '/';
+  const isSettings = location.pathname === '/settings';
 
   return (
     <div className={`app-layout nav-${navPosition}`}>
@@ -125,11 +126,16 @@ export function App() {
           <div className="agent-keepalive" hidden={!isAgent}>
             <AgentPage />
           </div>
+          {/* 设置页常驻挂载：保留 Tab 与各设置项已加载的状态，切走再回不重新加载（仅内存，不持久化） */}
+          <div className="settings-keepalive" hidden={!isSettings}>
+            <SettingsPage />
+          </div>
           <Routes>
             <Route path="/" element={<Navigate to="/agent" replace />} />
             <Route path="/modules" element={<ModulesPage />} />
             <Route path="/tools" element={<ToolsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
+            {/* /settings 由常驻容器渲染，这里仅占位以匹配路由 */}
+            <Route path="/settings" element={null} />
           </Routes>
         </div>
       </main>

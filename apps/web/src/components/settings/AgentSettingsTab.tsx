@@ -10,6 +10,7 @@ import { agentsApi } from '../../api/agents';
 import { useI18n } from '../../i18n';
 import { PathPickerInput } from '../PathPickerInput';
 import { IconRefresh } from '../Icons';
+import { requestApplyAgentSettings } from '../../agent/agentSettingsBus';
 
 const RISK_KEY: Record<string, string> = {
   safe: 'risk.safe',
@@ -73,22 +74,44 @@ export function AgentSettingsTab() {
     void load();
   }, [load]);
 
-  const save = async (patch: Partial<AgentSettings>) => {
+  const save = async (patch: Partial<AgentSettings>): Promise<boolean> => {
     setSaving(true);
     setSettings((prev) => (prev ? { ...prev, agent: { ...agentSettings, ...patch } } : prev));
     try {
       const next = await agentsApi.saveAgentSettings(patch);
       setSettings(next);
+      return true;
     } catch (err) {
       setError((err as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const savePerAgent = async (id: AgentId, patch: Record<string, unknown>) => {
+  const savePerAgent = async (id: AgentId, patch: Record<string, unknown>): Promise<boolean> => {
     const current = agentSettings.perAgent?.[id] ?? {};
-    await save({ perAgent: { [id]: { ...current, ...patch } } });
+    return save({ perAgent: { [id]: { ...current, ...patch } } });
+  };
+
+  /** 保存后询问是否立即生效：立即生效会新增会话，需二次确认 */
+  const askApplyNow = (): void => {
+    if (!window.confirm(t('settings.agent.applyNowAsk'))) return;
+    if (!window.confirm(t('settings.agent.applyNowConfirm'))) return;
+    requestApplyAgentSettings();
+  };
+
+  /** 设为当前智能体：保存成功后询问是否立即生效 */
+  const setActive = async (id: AgentId): Promise<void> => {
+    if (agentSettings.activeId === id) return; // 已是显式生效智能体，无需重复处理
+    if (await save({ activeId: id })) askApplyNow();
+  };
+
+  /** 修改默认模型/权限：仅当该智能体为当前生效智能体时，才询问是否立即生效 */
+  const changePerAgent = async (id: AgentId, patch: Record<string, unknown>): Promise<void> => {
+    if (!(await savePerAgent(id, patch))) return;
+    const effectiveActiveId = agentSettings.activeId ?? agents.find((a) => a.available)?.id;
+    if (id === effectiveActiveId) askApplyNow();
   };
 
   /** 不可用原因按 reasonCode 翻译；探测失败时带出原始错误详情 */
@@ -155,7 +178,7 @@ export function AgentSettingsTab() {
                   <div className="agent-row-actions">
                     <button
                       className={`btn compact ${active ? '' : 'secondary'}`}
-                      onClick={() => void save({ activeId: a.id })}
+                      onClick={() => void setActive(a.id)}
                       disabled={!active && !a.available}
                     >
                       {active
@@ -177,7 +200,7 @@ export function AgentSettingsTab() {
                       <select
                         className="agent-select"
                         value={per.model ?? ''}
-                        onChange={(e) => void savePerAgent(a.id, { model: e.target.value })}
+                        onChange={(e) => void changePerAgent(a.id, { model: e.target.value })}
                       >
                         {models.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -205,7 +228,7 @@ export function AgentSettingsTab() {
                       <select
                         className="agent-select"
                         value={per.permissionMode ?? permissions[0]?.id ?? ''}
-                        onChange={(e) => void savePerAgent(a.id, { permissionMode: e.target.value })}
+                        onChange={(e) => void changePerAgent(a.id, { permissionMode: e.target.value })}
                       >
                         {permissions.map((p) => (
                           <option key={p.id} value={p.id} className={`risk-${p.risk}`}>

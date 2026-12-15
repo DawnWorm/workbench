@@ -10,6 +10,7 @@ import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { PathPickerInput } from '../components/PathPickerInput';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
+import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { CollapseAllButton } from '../components/CollapseAllButton';
 import { useDragReorder } from '../components/useDragReorder';
@@ -56,8 +57,11 @@ export function ModulesPage() {
   const probeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 正在启动/等待就绪的模块 id → 用于卡片/列表蒙层
   const [busyId, setBusyId] = useState<string | null>(null);
-  // 分类分组折叠状态
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // 分类分组折叠状态（按页面持久化）
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadCollapsed('modules'));
+  useEffect(() => {
+    saveCollapsed('modules', collapsed);
+  }, [collapsed]);
   // 收藏区展开状态（共享 hook）
   const [favOpen, setFavOpen] = useFavoriteToggle('module');
   // 拖拽排序（共享 hook）

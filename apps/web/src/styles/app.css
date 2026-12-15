@@ -3754,6 +3754,11 @@ details.agent-block.is-open > summary.agent-block-head::after {
   display: none;
 }
 
+/* ---------- 设置页常驻挂载 ---------- */
+.settings-keepalive[hidden] {
+  display: none;
+}
+
 .agent-page {
   position: relative;
 }

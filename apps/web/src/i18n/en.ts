@@ -152,6 +152,8 @@ export const en: Messages = {
       modelCount: '{count} models',
       customModelHint: 'You can type a model name',
       savingLabel: 'Saving…',
+      applyNowAsk: 'Settings saved. Apply them now?',
+      applyNowConfirm: 'Applying now starts a new session and clears the current conversation. Continue?',
     },
   },
 
