@@ -8,6 +8,7 @@ import { PipelineService } from '../src/services/pipeline.service.js';
 import { PipelineStepKindRegistry } from '../src/pipeline/kinds/registry.js';
 import { createScriptKindHandler } from '../src/pipeline/kinds/script.kind.js';
 import type { ToolService } from '../src/services/tool.service.js';
+import type { SettingsService } from '../src/services/settings.service.js';
 
 const inlineStep: Step = {
   name: 'c',
@@ -77,7 +78,9 @@ async function main(): Promise<void> {
     },
   } as unknown as ToolService;
 
-  const service = new PipelineService(store, fakeTools, kinds);
+  const service = new PipelineService(store, fakeTools, kinds, {
+    get: () => ({ theme: 'system', navPosition: 'left', runtime: {} }),
+  } as unknown as SettingsService);
 
   // 名称为空
   await assert.rejects(() => service.create({ name: '  ' }), /pipelineNameRequired/);

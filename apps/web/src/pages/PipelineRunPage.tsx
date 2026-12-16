@@ -110,7 +110,7 @@ export function PipelineRunPage() {
         <button className="btn secondary" onClick={() => navigate('/pipelines')}>
           {tr('pipelineRun.backToList')}
         </button>
-        <div className="spacer" />
+        <div className="toolbar-spacer" />
         <button
           className="btn secondary"
           onClick={() => missingId && navigate(`/pipelines/${missingId}/edit`)}

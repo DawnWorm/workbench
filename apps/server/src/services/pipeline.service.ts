@@ -12,7 +12,9 @@ import type {
 import { Store } from '../store/store.js';
 import { NotFoundError, ValidationError } from '../errors.js';
 import type { ToolService, ToolInput } from './tool.service.js';
+import type { SettingsService } from './settings.service.js';
 import { validateParamValues } from './param.validator.js';
+import { createLockedOverride } from './runtime.resolver.js';
 import { runLogDir } from './pipeline.log.js';
 import type { PipelineStepKindRegistry } from '../pipeline/kinds/registry.js';
 
@@ -37,6 +39,7 @@ export class PipelineService {
     private readonly store: Store,
     private readonly tools: ToolService,
     private readonly kinds: PipelineStepKindRegistry,
+    private readonly settings: SettingsService,
     /** 日志根目录（可选，用于删除流水线时清理日志） */
     private readonly logRoot?: string,
   ) {}
@@ -61,7 +64,7 @@ export class PipelineService {
   async create(input: PipelineInput): Promise<PipelineDef> {
     if (!input.name?.trim()) throw new ValidationError('sys:pipelineNameRequired');
     this.validateRisk(input.risk);
-    const steps = this.normalizeSteps(input.steps ?? []);
+    const steps = await this.normalizeSteps(input.steps ?? []);
 
     const now = Date.now();
     const maxOrder = this.store.listPipelines().reduce((max, p) => Math.max(max, p.sortOrder ?? 0), 0);
@@ -89,7 +92,7 @@ export class PipelineService {
     }
     const risk = input.risk !== undefined ? input.risk : existing.risk;
     this.validateRisk(risk);
-    const steps = input.steps !== undefined ? this.normalizeSteps(input.steps) : existing.steps;
+    const steps = input.steps !== undefined ? await this.normalizeSteps(input.steps) : existing.steps;
 
     const updated: PipelineDef = {
       ...existing,
@@ -208,6 +211,8 @@ export class PipelineService {
         params: target.params,
       },
       params: target.params,
+      // 内联脚本若锁定了个性化运行环境，另存为工具时一并带上锁定意图
+      runtimeOverride: target.runtimeOverride ? { locked: target.runtimeOverride.locked } : undefined,
     };
     return this.tools.create(input);
   }
@@ -255,18 +260,32 @@ export class PipelineService {
     if (!RISK_VALUES.includes(risk)) throw new ValidationError('sys:pipelineRiskInvalid');
   }
 
-  /** 归一化步骤：按 kind 分派 handler.normalize；校验步骤级参数值；剔除只读 available */
-  private normalizeSteps(steps: PipelineStep[]): PipelineStep[] {
-    return steps.map((step) => {
-      const handler = this.kinds.get(step.kind || 'script');
-      const normalized = handler.normalize(step);
-      const scripts = (normalized.scripts ?? []).map((sc) => {
-        const { available: _a, ...rest } = sc;
-        this.validateScriptArgs(rest);
-        return rest;
-      });
-      return { ...normalized, scripts };
-    });
+  /** 归一化步骤：按 kind 分派 handler.normalize；构建内联脚本锁定快照；校验步骤级参数值；剔除只读 available */
+  private async normalizeSteps(steps: PipelineStep[]): Promise<PipelineStep[]> {
+    return Promise.all(
+      steps.map(async (step) => {
+        const handler = this.kinds.get(step.kind || 'script');
+        const normalized = handler.normalize(step);
+        const scripts = await Promise.all(
+          (normalized.scripts ?? []).map(async (sc) => {
+            const { available: _a, ...rest } = sc;
+            await this.lockInlineScript(rest);
+            this.validateScriptArgs(rest);
+            return rest;
+          }),
+        );
+        return { ...normalized, scripts };
+      }),
+    );
+  }
+
+  /** 内联脚本勾选了「个性化运行环境」且尚无快照时，按当前系统设置构建锁定快照 */
+  private async lockInlineScript(script: PipelineScript): Promise<void> {
+    if (script.source !== 'inline' || !script.step) return;
+    const override = script.runtimeOverride;
+    if (!override?.locked) return;
+    if (override.resolved) return; // 已有快照（编辑回写）→ 保持
+    script.runtimeOverride = await createLockedOverride(script.step, this.settings.get());
   }
 
   /**

@@ -97,7 +97,12 @@ export function createScriptKindHandler(): StepKindHandler {
 
               let runtime: ResolvedRuntime;
               try {
-                runtime = await resolveRuntime({ settings, step: stepForRun, vars: { WB_HOME: home } });
+                // 内联脚本锁定个性化运行环境时直接使用快照（不读全局设置）
+                if (script.runtimeOverride?.locked && script.runtimeOverride.resolved) {
+                  runtime = structuredClone(script.runtimeOverride.resolved);
+                } else {
+                  runtime = await resolveRuntime({ settings, step: stepForRun, vars: { WB_HOME: home } });
+                }
               } catch (err) {
                 return { ok: false, error: (err as Error).message };
               }

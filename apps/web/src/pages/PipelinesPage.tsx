@@ -12,6 +12,7 @@ import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import { PipelineTransferModal } from '../components/PipelineTransferModal';
 import { PipelineParamModal } from '../components/runtime/PipelineParamModal';
+import { MarkdownBlock } from '../components/agent/MarkdownBlock';
 import { useI18n } from '../i18n';
 import {
   IconPipelines,
@@ -39,6 +40,11 @@ import {
 /** 是否有引用的工具已被删除 */
 function hasMissingTool(p: PipelineDef): boolean {
   return p.steps.some((s) => s.scripts.some((sc) => sc.source === 'tool' && sc.available === false));
+}
+
+/** 列表展示用描述：去掉自动同步的步骤标记块，保留用户自写内容 */
+function excerptDesc(desc: string): string {
+  return desc.replace(/<!--\s*wb:steps:start\s*-->[\s\S]*?<!--\s*wb:steps:end\s*-->/g, '').trim();
 }
 
 export function PipelinesPage() {
@@ -300,7 +306,32 @@ export function PipelinesPage() {
     );
   };
 
-  const moreMenu = (p: PipelineDef) => (
+  const menuItems = (p: PipelineDef) => (
+    <>
+      <div className="menu-backdrop" onClick={() => setCardMenuFor(null)} />
+      <div className="dropdown-menu">
+        <button onClick={() => { setCardMenuFor(null); navigate(`/pipelines/${p.id}/edit`); }}>
+          <IconEdit size={16} /> {tr('pipelines.editAction')}
+        </button>
+        <button onClick={() => { setCardMenuFor(null); void handleCopy(p); }}>
+          <IconCopy size={16} /> {tr('common.copy')}
+        </button>
+        <button onClick={() => { setCardMenuFor(null); void togglePin(p); }}>
+          <IconPin size={16} /> {p.pinned ? tr('common.unpin') : tr('common.pin')}
+        </button>
+        <button onClick={() => { setCardMenuFor(null); void toggleFav(p); }}>
+          <IconStar size={16} /> {tr('common.favorite')}
+        </button>
+        <div className="dropdown-sep" />
+        <button className="danger" onClick={() => { setCardMenuFor(null); void handleDelete(p); }}>
+          <IconTrash size={16} /> {tr('common.delete')}
+        </button>
+      </div>
+    </>
+  );
+
+  // 卡片：右上角浮动菜单
+  const cardMoreMenu = (p: PipelineDef) => (
     <div className={`card-tools ${cardMenuFor === p.id ? 'menu-open' : ''}`} onClick={(e) => e.stopPropagation()}>
       <div className="menu-anchor">
         <button
@@ -311,31 +342,24 @@ export function PipelinesPage() {
         >
           <IconMore size={15} />
         </button>
-        {cardMenuFor === p.id && (
-          <>
-            <div className="menu-backdrop" onClick={() => setCardMenuFor(null)} />
-            <div className="dropdown-menu">
-              <button onClick={() => { setCardMenuFor(null); navigate(`/pipelines/${p.id}/edit`); }}>
-                <IconEdit size={16} /> {tr('pipelines.editAction')}
-              </button>
-              <button onClick={() => { setCardMenuFor(null); void handleCopy(p); }}>
-                <IconCopy size={16} /> {tr('common.copy')}
-              </button>
-              <button onClick={() => { setCardMenuFor(null); void togglePin(p); }}>
-                <IconPin size={16} /> {p.pinned ? tr('common.unpin') : tr('common.pin')}
-              </button>
-              <button onClick={() => { setCardMenuFor(null); void toggleFav(p); }}>
-                <IconStar size={16} /> {tr('common.favorite')}
-              </button>
-              <div className="dropdown-sep" />
-              <button className="danger" onClick={() => { setCardMenuFor(null); void handleDelete(p); }}>
-                <IconTrash size={16} /> {tr('common.delete')}
-              </button>
-            </div>
-          </>
-        )}
+        {cardMenuFor === p.id && menuItems(p)}
       </div>
     </div>
+  );
+
+  // 列表行：内联更多菜单（避免与执行按钮重叠）
+  const rowMoreMenu = (p: PipelineDef) => (
+    <span className="menu-anchor" onClick={(e) => e.stopPropagation()}>
+      <button
+        className={`card-tool ${cardMenuFor === p.id ? 'active' : ''}`}
+        onClick={() => setCardMenuFor((v) => (v === p.id ? null : p.id))}
+        title={tr('common.more')}
+        aria-expanded={cardMenuFor === p.id}
+      >
+        <IconMore size={15} />
+      </button>
+      {cardMenuFor === p.id && menuItems(p)}
+    </span>
   );
 
   const renderCard = (p: PipelineDef, groupKey = '') => {
@@ -378,12 +402,14 @@ export function PipelinesPage() {
             aria-label={p.name}
           />
         )}
-        {!batchMode && !sortMode && moreMenu(p)}
+        {!batchMode && !sortMode && cardMoreMenu(p)}
         <div className="card-header">
           <div className="card-icon"><IconPipelines size={20} /></div>
           <span className="card-title">{p.name}</span>
         </div>
-        <div className="card-desc">{p.description || tr('common.noDescription')}</div>
+        <div className="card-desc md-clamp">
+          {excerptDesc(p.description) ? <MarkdownBlock text={excerptDesc(p.description)} /> : tr('common.noDescription')}
+        </div>
         <div className="card-foot">
           <span className="card-meta">
             {p.category && (
@@ -463,9 +489,12 @@ export function PipelinesPage() {
               </span>
             )}
             {riskBadge(p)}
+            {p.favorite && <IconStar size={13} className="inline-star" />}
             {missing && <span className="flag flag-risk risk-high">{tr('pipelines.toolMissingWarn')}</span>}
           </div>
-          <div className="list-desc">{p.description || tr('common.noDescription')}</div>
+          <div className="list-desc md-clamp">
+            {excerptDesc(p.description) ? <MarkdownBlock text={excerptDesc(p.description)} /> : tr('common.noDescription')}
+          </div>
         </div>
         <div className="list-actions" onClick={(e) => e.stopPropagation()}>
           <button
@@ -475,7 +504,7 @@ export function PipelinesPage() {
           >
             <IconPlay size={14} /> {tr('pipelines.runAction')}
           </button>
-          {!batchMode && !sortMode && moreMenu(p)}
+          {!batchMode && !sortMode && rowMoreMenu(p)}
         </div>
       </div>
     );
@@ -497,27 +526,30 @@ export function PipelinesPage() {
   return (
     <div className="page">
       <div className="toolbar">
-        <button className="btn" onClick={() => navigate('/pipelines/new')}>
-          <IconPlus size={16} /> {tr('pipelines.createAction')}
-        </button>
-        <div className="spacer" />
-        {searchOpen ? (
-          <div className="search-box">
-            <IconSearch size={16} />
-            <input
-              ref={searchRef}
-              placeholder={tr('common.searchPlaceholder')}
-              onChange={(e) => search(e.target.value)}
-            />
-            <button className="icon-btn" onClick={closeSearch} title={tr('common.closeSearch')}>
-              <IconClose size={16} />
+        <div className="toolbar-spacer" />
+        <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
+          {searchOpen ? (
+            <>
+              <IconSearch size={18} />
+              <input
+                ref={searchRef}
+                className="search-input"
+                placeholder={tr('common.searchPlaceholder')}
+                onChange={(e) => search(e.target.value)}
+                onBlur={() => {
+                  if (!searchRef.current?.value) closeSearch();
+                }}
+              />
+              <button className="search-close" onClick={closeSearch} title={tr('common.closeSearch')}>
+                <IconClose size={16} />
+              </button>
+            </>
+          ) : (
+            <button className="icon-btn" onClick={openSearch} title={tr('common.search')}>
+              <IconSearch size={18} />
             </button>
-          </div>
-        ) : (
-          <button className="icon-btn" onClick={openSearch} title={tr('common.search')}>
-            <IconSearch size={18} />
-          </button>
-        )}
+          )}
+        </div>
         <FavToggleButton count={favorites.length} open={favOpen} onToggle={() => setFavOpen((v) => !v)} />
         <CollapseAllButton
           allCollapsed={allGroupsCollapsed}

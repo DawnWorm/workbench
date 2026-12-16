@@ -170,6 +170,8 @@ export interface PipelineScript {
   params?: ToolParam[];
   /** 步骤级参数值（key=参数名）；未设置值的参数在执行时必填 */
   args?: Record<string, string>;
+  /** 内联脚本的个性化运行环境（锁定快照；复用工具的 runtimeOverride 语义） */
+  runtimeOverride?: ToolRuntimeOverride;
   /** 服务端只读：source=tool 时引用的工具是否存在（不落库） */
   available?: boolean;
 }

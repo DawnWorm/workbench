@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   const pipelineKinds = new PipelineStepKindRegistry();
   pipelineKinds.register(createScriptKindHandler());
   const pipelineScriptRunner = new PipelineScriptRunner(platform);
-  const pipelineService = new PipelineService(store, toolService, pipelineKinds, pipelineLogRoot);
+  const pipelineService = new PipelineService(store, toolService, pipelineKinds, settingsService, pipelineLogRoot);
   const pipelineRuns = new PipelineRunService({
     store,
     pipelines: pipelineService,
