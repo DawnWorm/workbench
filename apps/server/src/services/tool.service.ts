@@ -163,6 +163,8 @@ export class ToolService {
       description: mergedInput.description ?? '',
       aliases: mergedInput.aliases ?? [],
       type: mergedType,
+      // 编辑不得改变展示顺序：沿用原有 sortOrder
+      sortOrder: existing.sortOrder,
       createdAt: existing.createdAt,
       updatedAt: Date.now(),
     };

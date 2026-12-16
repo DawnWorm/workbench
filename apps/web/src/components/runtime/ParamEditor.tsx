@@ -32,8 +32,18 @@ export function ParamEditor({
   const [inspecting, setInspecting] = useState(false);
   const [msg, setMsg] = useState('');
 
-  const patch = (p: Partial<ToolParam>, i: number) =>
+  // 系统保留变量：脚本参数不得占用（服务端也会再校验一次）
+  const RESERVED = new Set(['WB_HOME', 'WB_TOOL_NAME', 'WB_TOOL_CWD', 'WB_MODULE_NAME']);
+  const isReserved = (name: string) => RESERVED.has(name) || name.startsWith('WB_ARG_');
+
+  const patch = (p: Partial<ToolParam>, i: number) => {
+    if (p.name !== undefined && isReserved(p.name)) {
+      setMsg(t('settings.runtime.paramReserved', { name: p.name }));
+      return;
+    }
+    setMsg('');
     onChange(params.map((x, j) => (j === i ? { ...x, ...p } : x)));
+  };
 
   const probeHelp = async () => {
     if (!scriptPath?.trim()) return;
@@ -59,7 +69,10 @@ export function ParamEditor({
         entryKind: runtime?.entryKind,
       });
       const names = new Set(params.map((p) => p.name));
-      const merged = [...params, ...(res.params ?? []).filter((p) => !names.has(p.name))];
+      const merged = [
+        ...params,
+        ...(res.params ?? []).filter((p) => !names.has(p.name) && !isReserved(p.name)),
+      ];
       onChange(merged);
       setMsg(
         merged.length > params.length

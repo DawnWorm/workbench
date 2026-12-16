@@ -463,6 +463,19 @@
   cursor: default;
 }
 
+/* 分组头行：批量模式下左侧显示「按分类全选」勾选框 */
+.group-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.group-head-row .group-head {
+  flex: 1;
+  margin-bottom: 0;
+}
+
 .group-chevron {
   flex-shrink: 0;
   color: var(--text-tertiary);
@@ -4585,6 +4598,72 @@ details.agent-block.is-open > summary.agent-block-head::after {
   margin-top: 0;
   padding: 6px 10px;
   font-size: 11px;
+}
+
+/* 本机 Home 目录（必填）：状态点 + 可编辑路径 + 来源标签 */
+.home-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+
+.home-field.ok {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border-strong));
+}
+
+.home-field.missing {
+  border-color: var(--danger);
+}
+
+.home-field .runtime-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.home-field.ok .runtime-dot { background: var(--success); }
+.home-field.missing .runtime-dot { background: var(--danger); }
+
+.home-path-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  font-family: var(--font-mono, monospace);
+}
+
+.home-path-input::placeholder {
+  color: var(--text-tertiary);
+  font-family: var(--font-sans, sans-serif);
+}
+
+.home-path-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.home-source {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.danger-hint {
+  color: var(--danger);
 }
 
 .runtime-card-grid {

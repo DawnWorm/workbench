@@ -285,6 +285,18 @@ export interface RuntimeSettings {
   commonEnv?: Record<string, string>;
   /** 解释器探测结果缓存（只读展示） */
   detected?: Partial<Record<RuntimeKind, { path: string; version: string; checkedAt: number }>>;
+  /**
+   * 本机用户主目录（必填，脚本执行时 ${WB_HOME} 替换为此值）。
+   * 作为执行期例外：锁定工具同样读取当前值，不进 runtimeOverride 快照。
+   */
+  home?: {
+    /** 实际生效路径（检测带出或用户编辑） */
+    path: string;
+    /** 来源：自动检测 / 用户自定义 */
+    source: 'detected' | 'custom';
+    /** 检测时间 */
+    checkedAt?: number;
+  };
   /** 期望使用的本机已安装版本（node/python），留空则自动选择 */
   versions?: Partial<Record<'node' | 'python', string>>;
 }

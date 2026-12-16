@@ -1,6 +1,20 @@
 import type { ToolParam } from '@workbench/shared';
 import { ValidationError } from '../errors.js';
 
+/**
+ * 系统保留变量名：脚本执行时由服务端注入，用户参数不得占用，否则会互相覆盖。
+ * WB_HOME = 本机主目录（执行期例外，锁定工具同样读取当前设置）。
+ * 其余为执行链既有注入：工具名 / 工作目录 / 模块名 / 参数环境变量前缀。
+ */
+export const RESERVED_PARAM_NAMES = new Set([
+  'WB_HOME',
+  'WB_TOOL_NAME',
+  'WB_TOOL_CWD',
+  'WB_MODULE_NAME',
+]);
+const isReservedParam = (name: string) =>
+  RESERVED_PARAM_NAMES.has(name) || name.startsWith('WB_ARG_');
+
 /** 保存工具时对参数定义做校验，避免非法变量名/枚举污染执行链 */
 export function validateParamSchema(params: ToolParam[] | undefined): void {
   if (!params) return;
@@ -11,6 +25,9 @@ export function validateParamSchema(params: ToolParam[] | undefined): void {
       throw new ValidationError(`sys:paramNameInvalid:{"p1":${JSON.stringify(p?.name ?? '')}}`);
     }
     if (seen.has(p.name)) throw new ValidationError(`sys:paramDuplicate:{"p1":${JSON.stringify(p.name)}}`);
+    if (isReservedParam(p.name)) {
+      throw new ValidationError(`sys:paramReserved:{"p1":${JSON.stringify(p.name)}}`);
+    }
     seen.add(p.name);
     if (p.type === 'enum' && (!p.options || p.options.length === 0)) {
       throw new ValidationError(`sys:paramEnumEmpty:{"p1":${JSON.stringify(p.name)}}`);
@@ -41,6 +58,9 @@ export function validateParamValues(
   const raw = input ?? {};
 
   for (const p of params) {
+    if (isReservedParam(p.name)) {
+      throw new ValidationError(`sys:paramReserved:{"p1":${JSON.stringify(p.name)}}`);
+    }
     if (p.mode === 'fixed') {
       result[p.name] = p.value ?? '';
       continue;

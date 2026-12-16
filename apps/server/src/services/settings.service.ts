@@ -28,6 +28,16 @@ export class SettingsService {
     if (input.runtime !== undefined && (typeof input.runtime !== 'object' || input.runtime === null)) {
       throw new ValidationError('运行时设置无效');
     }
+    // Home 必填校验：显式传入时路径不能为空（首次保存前由执行入口拦截）
+    if (input.runtime?.home !== undefined) {
+      const h = input.runtime.home;
+      if (!h || typeof h.path !== 'string' || !h.path.trim()) {
+        throw new ValidationError('本机 Home 目录不能为空');
+      }
+      if (h.source !== 'detected' && h.source !== 'custom') {
+        throw new ValidationError('Home 目录来源无效');
+      }
+    }
 
     const next: Settings = { ...current, ...input };
 
@@ -53,6 +63,9 @@ export class SettingsService {
         },
         commonEnv: { ...(prev.commonEnv ?? {}), ...(incoming.commonEnv ?? {}) },
         detected: { ...(prev.detected ?? {}), ...(incoming.detected ?? {}) },
+        versions: { ...(prev.versions ?? {}), ...(incoming.versions ?? {}) },
+        // Home 单独处理：显式传入才覆盖，避免被空对象吞掉；null/undefined 保留原值
+        home: incoming.home !== undefined ? incoming.home : prev.home,
       };
       // 仅显式传入 runtime 时自增；其他设置变更不影响快照版本
       next.settingsVersion = (current.settingsVersion ?? 0) + 1;

@@ -15,6 +15,9 @@ export interface PlatformAdapter {
   /** 用系统默认浏览器打开 URL（书签用） */
   openUrl(url: string): Promise<void>;
 
+  /** 检测本机用户主目录（跨平台：各 OS 适配器自行实现） */
+  homeDir(): Promise<string>;
+
   /** 打开系统应用 */
   openApp(appId: string): Promise<void>;
 

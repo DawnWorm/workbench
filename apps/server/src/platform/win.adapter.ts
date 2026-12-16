@@ -1,5 +1,6 @@
 import { execFile, exec } from 'node:child_process';
 import { promisify } from 'node:util';
+import os from 'node:os';
 import type { ResolvedRuntime, Step } from '@workbench/shared';
 import { buildLanguageArgs, type PlatformAdapter, type InstalledApp } from './adapter.js';
 import { which } from '../services/runtime.detector.js';
@@ -25,6 +26,11 @@ export class WinAdapter implements PlatformAdapter {
   async openUrl(url: string): Promise<void> {
     // 用 rundll32 调 ShellExecute 打开 URL，避免 cmd start 对 & % 等字符解析异常
     await execFileP('rundll32', ['url.dll,FileProtocolHandler', url]);
+  }
+
+  async homeDir(): Promise<string> {
+    // Windows：USERPROFILE 与 os.homedir() 均可，后者由 Node 统一处理
+    return os.homedir();
   }
 
   async openApp(appId: string): Promise<void> {

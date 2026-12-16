@@ -89,15 +89,17 @@ export function ModulesPage() {
   }, []);
 
   // 读取分类顺序（来自 settings）
+  const loadCategoryOrder = async () => {
+    try {
+      const s = await api.get<{ moduleCategoryOrder?: string[] }>('/api/settings');
+      setModuleCategoryOrder(s.moduleCategoryOrder ?? []);
+    } catch {
+      /* 忽略 */
+    }
+  };
+
   useEffect(() => {
-    void (async () => {
-      try {
-        const s = await api.get<{ moduleCategoryOrder?: string[] }>('/api/settings');
-        setModuleCategoryOrder(s.moduleCategoryOrder ?? []);
-      } catch {
-        /* 忽略 */
-      }
-    })();
+    void loadCategoryOrder();
   }, []);
 
   // 提示信息 10 秒后自动隐藏；sticky=true 用于「启动中」等需要持续展示的场景
@@ -291,7 +293,12 @@ export function ModulesPage() {
       setCollapsed(Object.fromEntries(groups.map((g) => [g.key, true])));
     }
   };
-  const exitSortMode = () => setSortMode(false);
+  /** 结束排序：重新拉取模块与分类顺序，让新顺序立即生效（否则本地仍是旧 sortOrder） */
+  const exitSortMode = () => {
+    setSortMode(false);
+    void load();
+    void loadCategoryOrder();
+  };
 
   // 添加卡片：卡片模式为网格项（跟随最后一张），列表模式为底部整行
   const addTile =

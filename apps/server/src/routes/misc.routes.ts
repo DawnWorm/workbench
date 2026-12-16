@@ -17,6 +17,9 @@ export function registerMiscRoutes(
 ): void {
   app.get('/api/settings', async () => settingsService.get());
 
+  // 检测本机用户主目录：由平台适配器实现，业务层不感知 OS 差异
+  app.post('/api/runtime/home', async () => ({ path: await currentAdapter.homeDir() }));
+
   app.put<{ Body: Partial<Settings> }>('/api/settings', async (req) => {
     return settingsService.save(req.body);
   });

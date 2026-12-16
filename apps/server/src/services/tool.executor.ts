@@ -11,6 +11,7 @@ import { validateParamValues } from './param.validator.js';
 import { applyPipelineVariants } from '../engine/step.variant.js';
 import { preflightSteps } from './shell.preflight.js';
 import type { ToolExecutionGate } from './tool.gate.js';
+import { quoteShell, resolveHomePath, applyHomeToPipeline } from './home.variable.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -24,13 +25,6 @@ export interface OpenResult {
 /** 启动参数：key 为参数名，值由服务端二次校验 */
 export interface ExecuteInput {
   args?: Record<string, unknown>;
-}
-
-/** 模板替换时按 shell 类型转义，避免 inline 命令被注入 */
-function quoteShell(value: string, shell: string): string {
-  if (shell === 'powershell') return `'${value.replace(/'/g, "''")}'`;
-  if (shell === 'cmd') return `"${value.replace(/"/g, '""')}"`;
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 
 /** 工具执行服务：三类工具的「点击即用」行为 */
@@ -75,6 +69,10 @@ export class ToolExecutor {
 
   private async executeCommand(tool: Tool, inputArgs?: Record<string, unknown>): Promise<OpenResult> {
     if (!tool.command) throw new RuntimeError('命令工具缺少配置');
+    // Home 是执行期机器路径（锁定工具例外）：必填校验直接读当前设置，不读工具快照
+    const settings = this.settings.get();
+    const home = resolveHomePath(settings);
+    if (!home) return { ok: false, message: 'sys:homeRequired' };
     const original = tool.command.start;
     // 平台变体先套用：命令、解释器、类型都可能随平台不同
     const effective = applyPipelineVariants(original);
@@ -87,7 +85,7 @@ export class ToolExecutor {
     if (blocked) return { ok: false, message: blocked };
 
     // locked 工具的解析完全不读全局设置（隔离硬约束）
-    const runtime = await resolveForTool(tool, first, this.settings.get(), {
+    const runtime = await resolveForTool(tool, first, settings, {
       WB_TOOL_NAME: tool.name,
       WB_TOOL_CWD: first.cwd ?? process.cwd(),
     });
@@ -133,11 +131,11 @@ export class ToolExecutor {
 
     let results: StepResult[];
     try {
-      results = await this.runner.run(pipeline, {
+      results = await this.runner.run(applyHomeToPipeline(pipeline, home), {
         // 首步用锁定快照 / 工具自定义；后续步骤各自解析
         runtime,
-        settings: this.settings.get(),
-        vars: { WB_TOOL_NAME: tool.name },
+        settings,
+        vars: { WB_TOOL_NAME: tool.name, WB_HOME: home },
         programArgs: finalArgs,
         env,
         logPrefix: tool.id,

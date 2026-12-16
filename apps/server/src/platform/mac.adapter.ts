@@ -22,6 +22,10 @@ export class MacAdapter implements PlatformAdapter {
     await execFileP('open', [url]);
   }
 
+  async homeDir(): Promise<string> {
+    return os.homedir();
+  }
+
   async openApp(appId: string): Promise<void> {
     // appId 可以是 bundleId 或 .app 路径
     if (appId.endsWith('.app')) {

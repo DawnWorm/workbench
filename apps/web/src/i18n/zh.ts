@@ -109,6 +109,16 @@ export const zh = {
       shellOnlyEnv: 'Shell 步骤的解释器由平台与文件扩展名决定（.sh / .ps1 / .bat / 内联），这里只配置环境变量；要按平台用不同脚本请用步骤的「平台变体」。',
       presetPython: 'Python 推荐：UTF-8 编码 + 不缓冲输出',
       presetNode: 'Node 推荐：堆内存上限',
+      homeSection: '本机 Home 目录（必填）',
+      homeHint: '执行脚本时 ${WB_HOME} 会替换为此路径；锁定的工具同样适用。',
+      homeDetect: '检测本机 Home',
+      homeDetectFailed: '未能检测本机 Home 目录，请手动填写',
+      homeDetected: '自动检测',
+      homeCustom: '自定义',
+      homePlaceholder: '例如 C:\\Users\\YourName 或 /home/yourname',
+      homeRequired: '请先设置本机 Home 目录',
+      homeRequiredHint: 'Home 目录不能为空，否则无法执行脚本。请点击「检测本机 Home」或手动填写后保存。',
+      paramReserved: '「{name}」是系统保留变量，不能用作脚本参数',
       saved: '已保存',
     },
     theme: {
@@ -283,6 +293,7 @@ export const zh = {
     renameFailed: '重命名失败',
     launched: '已启动',
     opened: '已打开',
+    homeRequired: '未设置本机 Home 目录，无法执行脚本：请在 设置 → 运行环境 中配置',
     noOpenWith: '无默认打开方式',
     notFound: '资源不存在',
     validationFailed: '参数校验失败',
@@ -303,6 +314,7 @@ export const zh = {
     batchNotFound: '批次不存在或已结束',
     batchCancelled: '已取消',
     batchTimeout: '批次超时，未执行',
+    paramReserved: '参数名「{p1}」是系统保留变量，不能用作脚本参数（如 WB_HOME）',
   },
 
   modules: {

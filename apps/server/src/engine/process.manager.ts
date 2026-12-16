@@ -9,6 +9,7 @@ import { IDLE_PROBE_INTERVAL_MS, type Module, type ModuleStatus, type RuntimeSta
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner } from './pipeline.runner.js';
 import { which } from '../services/runtime.detector.js';
+import { resolveHomePath, applyHomeToPipeline } from '../services/home.variable.js';
 
 const execFileP = promisify(execFile);
 const execP = promisify(exec);
@@ -118,14 +119,22 @@ export class ProcessManager extends EventEmitter {
     if (this.statuses.get(mod.id)?.status === 'running') {
       return this.statuses.get(mod.id)!;
     }
+    // Home 必填：模块启动脚本同样受约束（校验读当前设置，与工具一致）
+    const settings = this.settings?.get();
+    const home = resolveHomePath(settings);
+    if (!home) {
+      this.setStatus(mod.id, 'error', { error: 'sys:homeRequired' });
+      return this.statuses.get(mod.id)!;
+    }
+
     // 前台展示的文案一律发 `sys:` 前缀 key，由前端 i18n 翻译（禁止后端硬编码中文）
     this.setStatus(mod.id, 'starting', { currentStep: 'sys:starting' });
 
     try {
-      const results = await this.runner.run(mod.start, {
+      const results = await this.runner.run(applyHomeToPipeline(mod.start, home), {
         // 模块的每个步骤按自己的 runtime 配置解析（Java / JS / Python）
-        settings: this.settings?.get(),
-        vars: { WB_MODULE_NAME: mod.name },
+        settings,
+        vars: { WB_MODULE_NAME: mod.name, WB_HOME: home },
         observer: {
           // step.name 来自用户模块配置，属于用户数据，原样透传
           onStepStart: (step) => this.setStatus(mod.id, 'starting', { currentStep: step.name }),
@@ -155,9 +164,11 @@ export class ProcessManager extends EventEmitter {
     this.setStatus(mod.id, 'stopping');
     this.stopMonitoring(mod.id);
     try {
-      await this.runner.run(mod.stop, {
-        settings: this.settings?.get(),
-        vars: { WB_MODULE_NAME: mod.name },
+      const settings = this.settings?.get();
+      const home = resolveHomePath(settings);
+      await this.runner.run(home ? applyHomeToPipeline(mod.stop, home) : mod.stop, {
+        settings,
+        vars: { WB_MODULE_NAME: mod.name, ...(home ? { WB_HOME: home } : {}) },
       });
     } catch (err) {
       // 停止失败不阻断状态置为 stopped

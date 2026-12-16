@@ -48,6 +48,7 @@ import {
   IconMore,
   IconBookmark,
   IconPlay,
+  IconRocket,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -118,19 +119,27 @@ export function ToolsPage() {
   // 批量执行待填参数的工具列表（非空即打开参数弹窗）
   const [batchExecList, setBatchExecList] = useState<Tool[] | null>(null);
 
+  /** 读取分类顺序与设置版本（拖拽排序后分类顺序会写入 settings，需要重取） */
+  const loadCategoryOrder = async () => {
+    try {
+      const st = await api.get<Settings>('/api/settings');
+      setCategoryOrder(st.toolCategoryOrder ?? []);
+      setSettingsVersion(st.settingsVersion ?? 0);
+    } catch {
+      /* 忽略 */
+    }
+  };
+
   useEffect(() => {
-    void (async () => {
-      try {
-        const st = await api.get<Settings>('/api/settings');
-        setCategoryOrder(st.toolCategoryOrder ?? []);
-        setSettingsVersion(st.settingsVersion ?? 0);
-      } catch {
-        /* 忽略 */
-      }
-    })();
+    void loadCategoryOrder();
   }, []);
 
-  const exitSortMode = () => setSortMode(false);
+  /** 结束排序：重新拉取工具与分类顺序，让新顺序立即生效（否则本地仍是旧 sortOrder） */
+  const exitSortMode = () => {
+    setSortMode(false);
+    void load();
+    void loadCategoryOrder();
+  };
 
   const load = async () => {
     try {
@@ -533,6 +542,17 @@ export function ToolsPage() {
     });
   };
 
+  /** 分类全选/取消全选：把该分组内所有工具一次性加入或移出勾选集合 */
+  const toggleGroupSel = (ids: string[], select: boolean) => {
+    setBatchSel((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (select) next.add(id); else next.delete(id);
+      }
+      return next;
+    });
+  };
+
   /** 批量删除确认后执行 */
   const executeBatchDelete = async () => {
     const ids = [...batchSel];
@@ -590,6 +610,13 @@ export function ToolsPage() {
     if (t.type === 'command') return running ? tr('common.executeDone') : tr('common.execute');
     if (t.type === 'app') return running ? tr('common.opened') : tr('common.start');
     return running ? tr('common.opened') : tr('common.open');
+  };
+
+  /** 操作按钮图标：执行=播放，启动=火箭，打开=外链（与文案一一对应） */
+  const actionIcon = (t: Tool) => {
+    if (t.type === 'command') return <IconPlay size={14} />;
+    if (t.type === 'app') return <IconRocket size={14} />;
+    return <IconExternal size={14} />;
   };
 
   const riskLabel = (r: RiskLevel) =>
@@ -731,7 +758,7 @@ export function ToolsPage() {
           </span>
           <div className="card-actions" onClick={(e) => e.stopPropagation()}>
             <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
-              <IconExternal size={14} /> {actionLabel(t, running)}
+              {actionIcon(t)} {actionLabel(t, running)}
             </button>
           </div>
         </div>
@@ -795,7 +822,7 @@ export function ToolsPage() {
         </div>
         <div className="list-actions" onClick={(e) => e.stopPropagation()}>
           <button className="btn small secondary" onClick={() => handleExecute(t)} disabled={disabled}>
-            <IconExternal size={14} /> {actionLabel(t, running)}
+            {actionIcon(t)} {actionLabel(t, running)}
           </button>
           <span className="list-tools">
             <button
@@ -946,6 +973,9 @@ export function ToolsPage() {
               const isCollapsed = collapsed[g.key];
               const isLast = gi === groups.length - 1;
               const gp = groupProps(g.key);
+              const groupIds = g.items.map((t) => t.id);
+              const selectedCount = groupIds.filter((id) => batchSel.has(id)).length;
+              const allSelected = groupIds.length > 0 && selectedCount === groupIds.length;
               return (
                 <section
                   className={`group ${sortMode ? 'group-sortable' : ''} ${
@@ -953,22 +983,37 @@ export function ToolsPage() {
                   }`}
                   key={g.key}
                 >
-                  <button
-                    className="group-head"
-                    onClick={() => (sortMode ? undefined : toggleCollapse(g.key))}
-                    aria-expanded={!isCollapsed}
-                    draggable={gp.draggable}
-                    onDragStart={gp.onDragStart}
-                    onDragOver={gp.onDragOver}
-                    onDrop={gp.onDrop}
-                    onDragEnd={gp.onDragEnd}
-                    title={sortMode ? tr('modules.dragCategory') : undefined}
-                  >
-                    <IconChevronDown size={16} className={`group-chevron ${isCollapsed ? 'collapsed' : ''}`} />
-                    {g.uncategorized ? null : <IconTag size={16} className="group-icon" />}
-                    <span className="group-title">{g.label}</span>
-                    <span className="group-count">{g.items.length}</span>
-                  </button>
+                  <div className="group-head-row">
+                    {/* 批量模式下按分类全选/取消全选 */}
+                    {batchMode && (
+                      <input
+                        type="checkbox"
+                        className="batch-check group-check"
+                        checked={allSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = selectedCount > 0 && !allSelected;
+                        }}
+                        onChange={(e) => toggleGroupSel(groupIds, e.target.checked)}
+                        aria-label={g.label}
+                      />
+                    )}
+                    <button
+                      className="group-head"
+                      onClick={() => (sortMode ? undefined : toggleCollapse(g.key))}
+                      aria-expanded={!isCollapsed}
+                      draggable={gp.draggable}
+                      onDragStart={gp.onDragStart}
+                      onDragOver={gp.onDragOver}
+                      onDrop={gp.onDrop}
+                      onDragEnd={gp.onDragEnd}
+                      title={sortMode ? tr('modules.dragCategory') : undefined}
+                    >
+                      <IconChevronDown size={16} className={`group-chevron ${isCollapsed ? 'collapsed' : ''}`} />
+                      {g.uncategorized ? null : <IconTag size={16} className="group-icon" />}
+                      <span className="group-title">{g.label}</span>
+                      <span className="group-count">{g.items.length}</span>
+                    </button>
+                  </div>
                   {!isCollapsed && (
                     <div className={view === 'card' ? 'grid' : 'list-view'}>
                       {g.items.map((t) =>

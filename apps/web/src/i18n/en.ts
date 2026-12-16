@@ -108,6 +108,16 @@ export const en: Messages = {
       shellOnlyEnv: 'Shell steps pick their interpreter from the platform and file extension (.sh / .ps1 / .bat / inline). Only environment variables apply here; use per-step platform variants to run different scripts per platform.',
       presetPython: 'Python preset: UTF-8 encoding + unbuffered output',
       presetNode: 'Node preset: heap size limit',
+      homeSection: 'Local Home directory (required)',
+      homeHint: '${WB_HOME} in scripts is replaced with this path; applies to locked tools too.',
+      homeDetect: 'Detect local Home',
+      homeDetectFailed: 'Could not detect the local Home directory — please enter it manually',
+      homeDetected: 'Auto-detected',
+      homeCustom: 'Custom',
+      homePlaceholder: 'e.g. C:\\Users\\YourName or /home/yourname',
+      homeRequired: 'Set the local Home directory first',
+      homeRequiredHint: 'Home cannot be empty — scripts will not run until it is set. Click "Detect local Home" or enter it manually, then save.',
+      paramReserved: '"{name}" is a reserved system variable and cannot be used as a script parameter',
       saved: 'Saved',
     },
     theme: {
@@ -282,6 +292,7 @@ export const en: Messages = {
     renameFailed: 'Rename failed',
     launched: 'Launched',
     opened: 'Opened',
+    homeRequired: 'Local Home directory is not configured — scripts cannot run. Set it in Settings → Runtime.',
     noOpenWith: 'No default application to open with',
     notFound: 'Resource not found',
     validationFailed: 'Validation failed',
@@ -302,6 +313,7 @@ export const en: Messages = {
     batchNotFound: 'Batch not found or already finished',
     batchCancelled: 'Cancelled',
     batchTimeout: 'Batch timed out, not executed',
+    paramReserved: 'Parameter name "{p1}" is reserved by the system (e.g. WB_HOME) and cannot be used as a script parameter',
   },
 
   modules: {
