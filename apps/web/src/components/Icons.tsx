@@ -39,6 +39,15 @@ export const IconTools = wrap(
   </>,
 );
 
+export const IconPipelines = wrap(
+  <>
+    <circle cx="5" cy="6" r="2.2" />
+    <circle cx="19" cy="6" r="2.2" />
+    <circle cx="12" cy="18" r="2.2" />
+    <path d="M7.2 6h9.6M6.6 8.1l4.1 7.8M17.4 8.1l-4.1 7.8" />
+  </>,
+);
+
 export const IconSettings = wrap(
   <>
     <circle cx="12" cy="12" r="3" />
@@ -146,6 +155,7 @@ export const IconStar = wrap(
   <path d="m12 2.5 2.9 6.06 6.6.96-4.75 4.7 1.12 6.6L12 17.7l-5.87 3.12 1.12-6.6L2.5 9.52l6.6-.96z" />,
 );
 export const IconChevronDown = wrap(<path d="m6 9 6 6 6-6" />);
+export const IconChevronUp = wrap(<path d="m18 15-6-6-6 6" />);
 /** 全部折叠：上下两个箭头向中间收拢 */
 export const IconCollapseAll = wrap(
   <>

@@ -145,6 +145,142 @@ export interface Pipeline {
   steps: Step[];
 }
 
+// ============================================================
+// 流水线编排（业务流水线，与上面的脚本流水线 Pipeline 区分）
+// ============================================================
+
+/** 流水线步骤内脚本的来源 */
+export type PipelineScriptSource = 'tool' | 'inline';
+
+/** 步骤内多脚本的执行方式 */
+export type PipelineStepMode = 'serial' | 'parallel';
+
+/** 步骤内的一个脚本 */
+export interface PipelineScript {
+  /** 脚本实例唯一标识（uuid，流水线内唯一） */
+  id: string;
+  source: PipelineScriptSource;
+  /** source=tool：引用的工具 id（执行期解析最新脚本，不复制内容） */
+  toolId?: string;
+  /** 展示名快照（工具名或内联脚本名），工具删除后仍可展示 */
+  label: string;
+  /** source=inline：脚本定义，结构与工具命令行步骤一致 */
+  step?: Step;
+  /** source=inline：内联脚本的参数定义（与 Tool.command.params 同构） */
+  params?: ToolParam[];
+  /** 步骤级参数值（key=参数名）；未设置值的参数在执行时必填 */
+  args?: Record<string, string>;
+  /** 服务端只读：source=tool 时引用的工具是否存在（不落库） */
+  available?: boolean;
+}
+
+/** 流水线的一个步骤 */
+export interface PipelineStep {
+  id: string;
+  name: string;
+  /** 步骤类型（可扩展）；当前仅 'script' */
+  kind: string;
+  /** 步骤内多脚本执行方式；单脚本时忽略 */
+  mode: PipelineStepMode;
+  scripts: PipelineScript[];
+  /** 预留：非 script 类型的专属配置 */
+  config?: Record<string, unknown>;
+}
+
+/** 流水线实体 */
+export interface PipelineDef {
+  id: string;
+  name: string;
+  description: string;
+  risk?: RiskLevel;
+  pinned?: boolean;
+  favorite?: boolean;
+  category?: string;
+  sortOrder?: number;
+  steps: PipelineStep[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 流水线执行状态 */
+export type PipelineRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** 步骤 / 脚本执行单元状态 */
+export type PipelineUnitStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** 单个脚本执行记录 */
+export interface PipelineScriptRun {
+  scriptId: string;
+  label: string;
+  status: PipelineUnitStatus;
+  startedAt?: number;
+  endedAt?: number;
+  exitCode?: number;
+  error?: string;
+  /** 日志文件绝对路径 */
+  logPath?: string;
+}
+
+/** 单个步骤执行记录 */
+export interface PipelineStepRun {
+  stepId: string;
+  index: number;
+  name: string;
+  kind: string;
+  status: PipelineUnitStatus;
+  startedAt?: number;
+  endedAt?: number;
+  error?: string;
+  scripts: PipelineScriptRun[];
+}
+
+/** 一次流水线执行记录 */
+export interface PipelineRun {
+  id: string;
+  pipelineId: string;
+  pipelineName: string;
+  status: PipelineRunStatus;
+  currentStepIndex: number;
+  totalSteps: number;
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+  steps: PipelineStepRun[];
+  /** 服务端读取时附加：服务重启后仍为 running 的记录（不落库） */
+  interrupted?: boolean;
+}
+
+/** WS 增量事件负载 */
+export interface PipelineRunProgress {
+  runId: string;
+  pipelineId: string;
+  status: PipelineRunStatus;
+  currentStepIndex: number;
+  totalSteps: number;
+  /** 本次增量涉及的步骤（整体快照，体积小） */
+  step?: PipelineStepRun;
+  /** 日志增量（仅在有新增行时携带） */
+  log?: { stepId: string; scriptId: string; line: string };
+}
+
+/** 执行前需用户填写的参数 */
+export interface PipelineRequiredParam {
+  /** `${scriptId}.${paramName}` */
+  key: string;
+  scriptId: string;
+  stepId: string;
+  stepName: string;
+  scriptLabel: string;
+  param: ToolParam;
+}
+
+/** 可用步骤类型描述（前端仅展示已注册类型） */
+export interface PipelineStepKindInfo {
+  kind: string;
+  /** i18n key，前端翻译 */
+  labelKey: string;
+}
+
 /** 检查项类型 */
 export type HealthCheckType = 'url' | 'script' | 'port';
 
@@ -313,6 +449,8 @@ export interface Settings {
   moduleCategoryOrder?: string[];
   /** 工具分类显示顺序 */
   toolCategoryOrder?: string[];
+  /** 流水线分类显示顺序 */
+  pipelineCategoryOrder?: string[];
   /** 智能体设置（生效智能体 / 默认模型与权限） */
   agent?: AgentSettings;
   /** 界面语言 */
@@ -324,7 +462,7 @@ export type UILanguage = 'zh' | 'en';
 
 /** 重排请求：提交完整的分组顺序与分类顺序 */
 export interface ReorderPayload {
-  kind: 'module' | 'tool';
+  kind: 'module' | 'tool' | 'pipeline';
   /** 分类顺序（'' 代表未分类） */
   categoryOrder: string[];
   /** 条目顺序：key 为 id，value 为组内序号 */
@@ -371,18 +509,19 @@ export interface ToolBatchStartResult {
 export type WsEvent =
   | { type: 'status'; payload: ModuleStatus }
   | { type: 'hello'; payload: { serverTime: number } }
-  | { type: 'tool.batch'; payload: ToolBatchProgress };
+  | { type: 'tool.batch'; payload: ToolBatchProgress }
+  | { type: 'pipeline.run'; payload: PipelineRunProgress };
 
 /** 搜索查询参数 */
 export interface SearchQuery {
   q: string;
-  /** 搜索范围：module / tool / all */
-  scope?: 'module' | 'tool' | 'all';
+  /** 搜索范围：module / tool / pipeline / all */
+  scope?: 'module' | 'tool' | 'pipeline' | 'all';
 }
 
 /** 搜索结果条目 */
 export interface SearchResultItem {
-  kind: 'module' | 'tool';
+  kind: 'module' | 'tool' | 'pipeline';
   id: string;
   name: string;
   description: string;

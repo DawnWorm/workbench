@@ -461,13 +461,13 @@ export function ToolsPage() {
   };
 
   /** 提交批量执行：服务端队列 + 全局并发上限，进度经 WS 回推 */
-  const runBatchExecute = async (list: Tool[], values: Record<string, string>) => {
+  const runBatchExecute = async (
+    list: Tool[],
+    argsByTool: Record<string, Record<string, string>>,
+  ) => {
     const items: ToolBatchItem[] = list.map((t) => {
-      const params = userParamsOf(t);
-      if (params.length === 0) return { id: t.id };
-      const args: Record<string, string> = {};
-      for (const p of params) args[p.name] = values[p.name] ?? '';
-      return { id: t.id, args };
+      const args = argsByTool[t.id];
+      return args && Object.keys(args).length > 0 ? { id: t.id, args } : { id: t.id };
     });
     const names = Object.fromEntries(list.map((t) => [t.id, t.name]));
     exitBatchExecute();
@@ -1293,34 +1293,23 @@ export function ToolsPage() {
           tools={batchExecList.filter((t) => userParamsOf(t).length > 0)}
           totalCount={batchExecList.length}
           initial={(() => {
-            const seed: Record<string, string> = {};
+            const seed: Record<string, Record<string, string>> = {};
             for (const t of batchExecList) {
               try {
-                const stored = JSON.parse(
+                seed[t.id] = JSON.parse(
                   localStorage.getItem(`wb:tool-params:${t.id}`) ?? '{}',
                 ) as Record<string, string>;
-                for (const [k, v] of Object.entries(stored)) {
-                  if (seed[k] === undefined) seed[k] = v;
-                }
               } catch {
-                /* 忽略损坏的缓存 */
+                seed[t.id] = {};
               }
             }
             return seed;
           })()}
-          onSubmit={(values, remember) => {
-            if (remember) {
-              for (const t of batchExecList) {
-                const params = userParamsOf(t);
-                if (params.length === 0) continue;
-                const args: Record<string, string> = {};
-                for (const p of params) args[p.name] = values[p.name] ?? '';
-                localStorage.setItem(`wb:tool-params:${t.id}`, JSON.stringify(args));
-              }
-            }
+          onSubmit={(argsByTool) => {
+            // 批量执行填写的参数不持久化，仅用于本次提交
             const list = batchExecList;
             setBatchExecList(null);
-            void runBatchExecute(list, values);
+            void runBatchExecute(list, argsByTool);
           }}
           onClose={() => setBatchExecList(null)}
         />

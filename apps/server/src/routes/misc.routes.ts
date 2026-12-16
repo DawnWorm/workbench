@@ -3,6 +3,7 @@ import type { SettingsService } from '../services/settings.service.js';
 import type { SearchProvider } from '../search/search.service.js';
 import type { ModuleService } from '../services/module.service.js';
 import type { ToolService } from '../services/tool.service.js';
+import type { PipelineService } from '../services/pipeline.service.js';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import type { Settings } from '@workbench/shared';
 import type { ReorderPayload } from '@workbench/shared';
@@ -14,6 +15,7 @@ export function registerMiscRoutes(
   moduleService: ModuleService,
   toolService: ToolService,
   currentAdapter: PlatformAdapter,
+  pipelineService: PipelineService,
 ): void {
   app.get('/api/settings', async () => settingsService.get());
 
@@ -26,9 +28,11 @@ export function registerMiscRoutes(
 
   app.get<{ Querystring: { q: string; scope?: string } }>('/api/search', async (req) => {
     const { q, scope } = req.query;
-    const modules = scope === 'tool' ? [] : moduleService.list();
-    const tools = scope === 'module' ? [] : toolService.list();
-    return searchProvider.search(q ?? '', modules, tools);
+    // scope=pipeline 仅流水线；module / tool 保持原义；all / 未传 = 三者全量
+    const modules = scope === 'tool' || scope === 'pipeline' ? [] : moduleService.list();
+    const tools = scope === 'module' || scope === 'pipeline' ? [] : toolService.list();
+    const pipelines = scope === 'module' || scope === 'tool' ? [] : pipelineService.list();
+    return searchProvider.search(q ?? '', modules, tools, pipelines);
   });
 
   // 列出系统已安装应用（供「选择应用」使用），结果缓存 5 分钟
@@ -47,20 +51,26 @@ export function registerMiscRoutes(
   // 拖拽排序持久化：一次提交「分组顺序 + 组内条目顺序」
   app.post<{ Body: ReorderPayload }>('/api/reorder', async (req) => {
     const { kind, categoryOrder, order } = req.body ?? {};
-    if (kind !== 'module' && kind !== 'tool') {
-      throw new Error('kind 必须是 module 或 tool');
+    if (kind !== 'module' && kind !== 'tool' && kind !== 'pipeline') {
+      throw new Error('kind 必须是 module / tool / pipeline');
     }
 
     // 1. 保存组内条目顺序
     if (order && typeof order === 'object') {
       if (kind === 'module') moduleService.reorder(order);
-      else toolService.reorder(order);
+      else if (kind === 'tool') toolService.reorder(order);
+      else pipelineService.reorder(order);
     }
 
     // 2. 保存分类显示顺序（写入 settings）
     if (Array.isArray(categoryOrder)) {
       const current = settingsService.get();
-      const key = kind === 'module' ? 'moduleCategoryOrder' : 'toolCategoryOrder';
+      const key =
+        kind === 'module'
+          ? 'moduleCategoryOrder'
+          : kind === 'tool'
+            ? 'toolCategoryOrder'
+            : 'pipelineCategoryOrder';
       settingsService.save({ ...current, [key]: categoryOrder });
     }
 

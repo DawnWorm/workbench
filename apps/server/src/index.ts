@@ -11,6 +11,11 @@ import { ToolExecutor } from './services/tool.executor.js';
 import { ToolExecutionGate } from './services/tool.gate.js';
 import { ToolBatchService } from './services/tool.batch.js';
 import { SettingsService } from './services/settings.service.js';
+import { PipelineService } from './services/pipeline.service.js';
+import { PipelineRunService } from './services/pipeline.run.service.js';
+import { PipelineStepKindRegistry } from './pipeline/kinds/registry.js';
+import { createScriptKindHandler } from './pipeline/kinds/script.kind.js';
+import { PipelineScriptRunner } from './engine/pipeline.script.runner.js';
 import { AgentService } from './services/agent.service.js';
 import { AgentSessionHistoryService } from './services/agent-session.service.js';
 import { AgentDetector } from './agents/detector.js';
@@ -22,9 +27,10 @@ import { createPlatformAdapter } from './platform/index.js';
 import { registerModuleRoutes } from './routes/module.routes.js';
 import { registerToolRoutes } from './routes/tool.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
+import { registerPipelineRoutes } from './routes/pipeline.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
-import type { ModuleStatus, ToolBatchProgress } from '@workbench/shared';
+import type { ModuleStatus, PipelineRunProgress, ToolBatchProgress } from '@workbench/shared';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -73,6 +79,24 @@ async function main(): Promise<void> {
   );
   const searchProvider = new LocalSearchProvider();
 
+  // 流水线：步骤类型注册表 + 等待退出执行器 + 服务 + 异步编排（复用同一 toolGate）
+  const pipelineLogRoot = path.join(config.dataDir, 'logs', 'pipeline-runs');
+  const pipelineKinds = new PipelineStepKindRegistry();
+  pipelineKinds.register(createScriptKindHandler());
+  const pipelineScriptRunner = new PipelineScriptRunner(platform);
+  const pipelineService = new PipelineService(store, toolService, pipelineKinds, pipelineLogRoot);
+  const pipelineRuns = new PipelineRunService({
+    store,
+    pipelines: pipelineService,
+    tools: toolService,
+    executor: toolExecutor,
+    runner: pipelineScriptRunner,
+    gate: toolGate,
+    settings: settingsService,
+    kinds: pipelineKinds,
+    logRoot: pipelineLogRoot,
+  });
+
   // 智能体：探测 → 选项 → 会话
   const agentDetector = new AgentDetector();
   const agentOptions = new AgentOptionsService(agentDetector);
@@ -115,7 +139,8 @@ async function main(): Promise<void> {
   // 路由
   registerModuleRoutes(app, moduleService, processManager);
   registerToolRoutes(app, toolService, toolExecutor, toolBatch);
-  registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform);
+  registerPipelineRoutes(app, pipelineService, pipelineRuns);
+  registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
   registerPickerRoutes(app, platform);
   registerAgentRoutes(app, agentService, agentHistory, store);
 
@@ -144,9 +169,18 @@ async function main(): Promise<void> {
       };
       toolBatch.on('progress', onBatch);
 
+      // 流水线执行进度：状态/日志增量逐条推送
+      const onPipeline = (payload: PipelineRunProgress) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'pipeline.run', payload }));
+        }
+      };
+      pipelineRuns.on('progress', onPipeline);
+
       socket.on('close', () => {
         processManager.off('status', onStatus);
         toolBatch.off('progress', onBatch);
+        pipelineRuns.off('progress', onPipeline);
       });
     });
   });

@@ -1,16 +1,16 @@
 import { pinyin } from 'pinyin-pro';
-import type { Module, Tool, SearchResultItem } from '@workbench/shared';
+import type { Module, PipelineDef, Tool, SearchResultItem } from '@workbench/shared';
 
 /**
  * 搜索服务：精确 / 模糊 / 拼音（全拼 + 首字母）匹配。
  * 语义匹配（L3）通过 SearchProvider 接口预留，后续可插拔 embedding 实现。
  */
 export interface SearchProvider {
-  search(q: string, modules: Module[], tools: Tool[]): SearchResultItem[];
+  search(q: string, modules: Module[], tools: Tool[], pipelines?: PipelineDef[]): SearchResultItem[];
 }
 
 export class LocalSearchProvider implements SearchProvider {
-  search(q: string, modules: Module[], tools: Tool[]): SearchResultItem[] {
+  search(q: string, modules: Module[], tools: Tool[], pipelines: PipelineDef[] = []): SearchResultItem[] {
     const query = q.trim().toLowerCase();
     if (!query) return [];
 
@@ -38,6 +38,19 @@ export class LocalSearchProvider implements SearchProvider {
           description: t.description,
           score,
           matchedBy: this.matchedBy(query, t.name, t.category),
+        });
+      }
+    }
+    for (const p of pipelines) {
+      const score = this.matchScore(query, p.name, p.description, [], p.category);
+      if (score >= 0) {
+        results.push({
+          kind: 'pipeline',
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          score,
+          matchedBy: this.matchedBy(query, p.name, p.category),
         });
       }
     }

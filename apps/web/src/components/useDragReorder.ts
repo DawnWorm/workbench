@@ -14,7 +14,7 @@ import {
  * - 拖拽结束立即提交 /api/reorder 持久化
  */
 export function useDragReorder<T extends { id: string }>(opts: {
-  kind: 'module' | 'tool';
+  kind: 'module' | 'tool' | 'pipeline';
   baseGroups: Group<T>[];
   sortMode: boolean;
   onError?: (msg: string) => void;

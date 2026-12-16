@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Module, Tool, Settings, AgentUsageSummary, AgentSessionSummary } from '@workbench/shared';
+import type { Module, Tool, Settings, AgentUsageSummary, AgentSessionSummary, PipelineDef, PipelineRun, PipelineStepRun } from '@workbench/shared';
 import type { UsageRow } from '../agents/usage/types.js';
 
 /**
@@ -135,6 +135,53 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated ON agent_sessions(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent ON agent_sessions(agent_id, updated_at DESC);
+
+      -- 流水线定义（steps 以 JSON 内嵌存储，与 tools.payload 同构）
+      CREATE TABLE IF NOT EXISTS pipelines (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        risk TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        category TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        steps TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      -- 流水线执行记录汇总（只放小字段；脚本日志落独立文件，DB 只存路径）
+      CREATE TABLE IF NOT EXISTS pipeline_runs (
+        id TEXT PRIMARY KEY,
+        pipeline_id TEXT NOT NULL,
+        pipeline_name TEXT,
+        status TEXT NOT NULL,
+        current_step_index INTEGER NOT NULL DEFAULT 0,
+        total_steps INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pipeline_runs_pipeline ON pipeline_runs(pipeline_id, started_at DESC);
+
+      -- 步骤/脚本执行明细（scripts 以 JSON 内嵌脚本级状态）
+      CREATE TABLE IF NOT EXISTS pipeline_run_steps (
+        run_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        step_index INTEGER NOT NULL,
+        step_name TEXT,
+        kind TEXT,
+        status TEXT NOT NULL,
+        started_at INTEGER,
+        ended_at INTEGER,
+        exit_code INTEGER,
+        error TEXT,
+        log_path TEXT,
+        scripts TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (run_id, step_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_pipeline_run_steps_run ON pipeline_run_steps(run_id, step_index);
     `);
 
     // 增量迁移：为已有库补充新列（已存在则忽略）
@@ -365,6 +412,237 @@ export class Store {
     if (payload.risk) out.risk = payload.risk as Tool['risk'];
     if (payload.runtimeOverride) out.runtimeOverride = payload.runtimeOverride as Tool['runtimeOverride'];
     return out;
+  }
+
+  // ---------- Pipeline ----------
+
+  listPipelines(): PipelineDef[] {
+    const rows = this.db
+      .prepare('SELECT * FROM pipelines ORDER BY sort_order ASC, created_at ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToPipeline(r));
+  }
+
+  getPipeline(id: string): PipelineDef | undefined {
+    const row = this.db.prepare('SELECT * FROM pipelines WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToPipeline(row) : undefined;
+  }
+
+  createPipeline(p: PipelineDef): void {
+    this.db
+      .prepare(
+        `INSERT INTO pipelines (id, name, description, risk, pinned, favorite, category, sort_order, steps, created_at, updated_at)
+         VALUES (@id, @name, @description, @risk, @pinned, @favorite, @category, @sort_order, @steps, @created_at, @updated_at)`,
+      )
+      .run({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        risk: p.risk ?? null,
+        pinned: p.pinned ? 1 : 0,
+        favorite: p.favorite ? 1 : 0,
+        category: p.category ?? null,
+        sort_order: p.sortOrder ?? 0,
+        steps: JSON.stringify(p.steps ?? []),
+        created_at: p.createdAt,
+        updated_at: p.updatedAt,
+      });
+  }
+
+  updatePipeline(p: PipelineDef): void {
+    this.db
+      .prepare(
+        `UPDATE pipelines SET name=@name, description=@description, risk=@risk, pinned=@pinned,
+         favorite=@favorite, category=@category, sort_order=@sort_order, steps=@steps, updated_at=@updated_at WHERE id=@id`,
+      )
+      .run({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        risk: p.risk ?? null,
+        pinned: p.pinned ? 1 : 0,
+        favorite: p.favorite ? 1 : 0,
+        category: p.category ?? null,
+        sort_order: p.sortOrder ?? 0,
+        steps: JSON.stringify(p.steps ?? []),
+        updated_at: p.updatedAt,
+      });
+  }
+
+  /** 删除流水线，并在同一事务内级联删除其运行记录与步骤明细 */
+  deletePipeline(id: string): void {
+    const tx = this.db.transaction((pid: string) => {
+      this.db
+        .prepare('DELETE FROM pipeline_run_steps WHERE run_id IN (SELECT id FROM pipeline_runs WHERE pipeline_id = ?)')
+        .run(pid);
+      this.db.prepare('DELETE FROM pipeline_runs WHERE pipeline_id = ?').run(pid);
+      this.db.prepare('DELETE FROM pipelines WHERE id = ?').run(pid);
+    });
+    tx(id);
+  }
+
+  /** 批量更新流水线排序（事务） */
+  reorderPipelines(order: Record<string, number>): void {
+    const stmt = this.db.prepare('UPDATE pipelines SET sort_order = ? WHERE id = ?');
+    const tx = this.db.transaction((entries: [string, number][]) => {
+      for (const [id, idx] of entries) stmt.run(idx, id);
+    });
+    tx(Object.entries(order));
+  }
+
+  private rowToPipeline(r: Record<string, unknown>): PipelineDef {
+    let steps: PipelineDef['steps'] = [];
+    try {
+      const parsed = JSON.parse(r.steps as string) as PipelineDef['steps'];
+      if (Array.isArray(parsed)) steps = parsed;
+    } catch {
+      steps = [];
+    }
+    return {
+      id: r.id as string,
+      name: r.name as string,
+      description: (r.description as string) ?? '',
+      risk: (r.risk as PipelineDef['risk']) ?? undefined,
+      pinned: Boolean(r.pinned),
+      favorite: Boolean(r.favorite),
+      category: (r.category as string | null) ?? undefined,
+      sortOrder: (r.sort_order as number) ?? 0,
+      steps,
+      createdAt: r.created_at as number,
+      updatedAt: r.updated_at as number,
+    };
+  }
+
+  // ---------- Pipeline Runs ----------
+
+  createRun(run: PipelineRun): void {
+    const insertRun = this.db.prepare(
+      `INSERT INTO pipeline_runs (id, pipeline_id, pipeline_name, status, current_step_index, total_steps, started_at, ended_at, error)
+       VALUES (@id, @pipeline_id, @pipeline_name, @status, @current_step_index, @total_steps, @started_at, @ended_at, @error)`,
+    );
+    const insertStep = this.db.prepare(
+      `INSERT INTO pipeline_run_steps (run_id, step_id, step_index, step_name, kind, status, started_at, ended_at, exit_code, error, log_path, scripts)
+       VALUES (@run_id, @step_id, @step_index, @step_name, @kind, @status, @started_at, @ended_at, @exit_code, @error, @log_path, @scripts)`,
+    );
+    const tx = this.db.transaction((r: PipelineRun) => {
+      insertRun.run({
+        id: r.id,
+        pipeline_id: r.pipelineId,
+        pipeline_name: r.pipelineName,
+        status: r.status,
+        current_step_index: r.currentStepIndex,
+        total_steps: r.totalSteps,
+        started_at: r.startedAt,
+        ended_at: r.endedAt ?? null,
+        error: r.error ?? null,
+      });
+      for (const s of r.steps ?? []) {
+        insertStep.run(this.stepToRow(r.id, s));
+      }
+    });
+    tx(run);
+  }
+
+  updateRun(run: PipelineRun): void {
+    this.db
+      .prepare(
+        `UPDATE pipeline_runs SET status=@status, current_step_index=@current_step_index, total_steps=@total_steps,
+         ended_at=@ended_at, error=@error WHERE id=@id`,
+      )
+      .run({
+        id: run.id,
+        status: run.status,
+        current_step_index: run.currentStepIndex,
+        total_steps: run.totalSteps,
+        ended_at: run.endedAt ?? null,
+        error: run.error ?? null,
+      });
+  }
+
+  /** 按 (run_id, step_id) upsert 单个步骤行及其脚本明细 */
+  updateRunStep(runId: string, step: PipelineStepRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO pipeline_run_steps (run_id, step_id, step_index, step_name, kind, status, started_at, ended_at, exit_code, error, log_path, scripts)
+         VALUES (@run_id, @step_id, @step_index, @step_name, @kind, @status, @started_at, @ended_at, @exit_code, @error, @log_path, @scripts)
+         ON CONFLICT(run_id, step_id) DO UPDATE SET
+           step_index=excluded.step_index, step_name=excluded.step_name, kind=excluded.kind,
+           status=excluded.status, started_at=excluded.started_at, ended_at=excluded.ended_at,
+           exit_code=excluded.exit_code, error=excluded.error, log_path=excluded.log_path, scripts=excluded.scripts`,
+      )
+      .run(this.stepToRow(runId, step));
+  }
+
+  getRun(runId: string): PipelineRun | undefined {
+    const row = this.db.prepare('SELECT * FROM pipeline_runs WHERE id = ?').get(runId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToRun(row) : undefined;
+  }
+
+  listRuns(pipelineId: string, limit = 50): PipelineRun[] {
+    const rows = this.db
+      .prepare('SELECT * FROM pipeline_runs WHERE pipeline_id = ? ORDER BY started_at DESC LIMIT ?')
+      .all(pipelineId, limit) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToRun(r));
+  }
+
+  private stepToRow(runId: string, s: PipelineStepRun): Record<string, unknown> {
+    return {
+      run_id: runId,
+      step_id: s.stepId,
+      step_index: s.index,
+      step_name: s.name,
+      kind: s.kind,
+      status: s.status,
+      started_at: s.startedAt ?? null,
+      ended_at: s.endedAt ?? null,
+      exit_code: null,
+      error: s.error ?? null,
+      log_path: null,
+      scripts: JSON.stringify(s.scripts ?? []),
+    };
+  }
+
+  private rowToRun(r: Record<string, unknown>): PipelineRun {
+    const stepRows = this.db
+      .prepare('SELECT * FROM pipeline_run_steps WHERE run_id = ? ORDER BY step_index ASC')
+      .all(r.id as string) as Record<string, unknown>[];
+    return {
+      id: r.id as string,
+      pipelineId: r.pipeline_id as string,
+      pipelineName: (r.pipeline_name as string) ?? '',
+      status: r.status as PipelineRun['status'],
+      currentStepIndex: (r.current_step_index as number) ?? 0,
+      totalSteps: (r.total_steps as number) ?? 0,
+      startedAt: r.started_at as number,
+      endedAt: (r.ended_at as number | null) ?? undefined,
+      error: (r.error as string | null) ?? undefined,
+      steps: stepRows.map((s) => this.rowToStepRun(s)),
+    };
+  }
+
+  private rowToStepRun(s: Record<string, unknown>): PipelineStepRun {
+    let scripts: PipelineStepRun['scripts'] = [];
+    try {
+      const parsed = JSON.parse(s.scripts as string) as PipelineStepRun['scripts'];
+      if (Array.isArray(parsed)) scripts = parsed;
+    } catch {
+      scripts = [];
+    }
+    return {
+      stepId: s.step_id as string,
+      index: (s.step_index as number) ?? 0,
+      name: (s.step_name as string) ?? '',
+      kind: (s.kind as string) ?? 'script',
+      status: s.status as PipelineStepRun['status'],
+      startedAt: (s.started_at as number | null) ?? undefined,
+      endedAt: (s.ended_at as number | null) ?? undefined,
+      error: (s.error as string | null) ?? undefined,
+      scripts,
+    };
   }
 
   // ---------- Settings ----------

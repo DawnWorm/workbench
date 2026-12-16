@@ -1,17 +1,16 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import type { Pipeline, Tool } from '@workbench/shared';
+import type { Tool } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner, type StepResult } from '../engine/pipeline.runner.js';
 import { RuntimeError } from '../errors.js';
 import type { SettingsService } from './settings.service.js';
 import { resolveForTool } from './runtime.resolver.js';
 import { validateParamValues } from './param.validator.js';
+import { injectParams } from './param.inject.js';
 import { applyPipelineVariants } from '../engine/step.variant.js';
 import { preflightSteps } from './shell.preflight.js';
 import type { ToolExecutionGate } from './tool.gate.js';
-import { quoteShell, resolveHomePath, applyHomeToPipeline } from './home.variable.js';
+import { resolveHomePath, applyHomeToPipeline } from './home.variable.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -91,43 +90,15 @@ export class ToolExecutor {
     });
     const values = validateParamValues(tool.command.params, inputArgs);
 
-    const env: Record<string, string> = { ...runtime.env };
-    const programArgs: string[] = [];
-    let pipeline: Pipeline = effective;
-
-    for (const p of tool.command.params ?? []) {
-      const value = values[p.name] ?? '';
-      if (!value && !p.required) continue;
-      const inject = p.inject ?? (first.type === 'script-file' ? 'positional' : 'env');
-      if (inject === 'env') {
-        env[`WB_ARG_${p.name}`] = value;
-      } else if (inject === 'flag') {
-        programArgs.push(`--${p.name}=${value}`);
-      } else if (inject === 'positional') {
-        programArgs.push(value);
-      } else if (inject === 'template') {
-        const copy = steps.map((s) => ({ ...s }));
-        copy[0].command = copy[0].command
-          .replaceAll(`{{${p.name}}}`, quoteShell(value, copy[0].shell))
-          .replaceAll(`\${${p.name}}`, quoteShell(value, copy[0].shell));
-        pipeline = { steps: copy };
-      }
-    }
-
-    // Java 参数含空格或引号时改用 @argfile，避免 Windows/终端的 quoting 灾难
-    let finalArgs = programArgs;
-    let argDir: string | undefined;
-    if (runtime.kind === 'java' && programArgs.length) {
-      const needsArgfile =
-        process.platform === 'win32' || programArgs.some((a) => /[\s"'\\]/.test(a));
-      if (needsArgfile) {
-        argDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-argfile-'));
-        const file = path.join(argDir, 'args.txt');
-        const escaped = programArgs.map((a) => `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
-        fs.writeFileSync(file, `${escaped.join('\n')}\n`, 'utf8');
-        finalArgs = [`@${file}`];
-      }
-    }
+    // 参数注入抽为共享纯函数（与流水线脚本执行共用，行为逐分支一致）
+    const { pipeline, env, programArgs, argDir } = injectParams({
+      steps,
+      params: tool.command.params,
+      values,
+      firstStepType: first.type,
+      baseEnv: runtime.env,
+      runtimeKind: runtime.kind,
+    });
 
     let results: StepResult[];
     try {
@@ -136,7 +107,7 @@ export class ToolExecutor {
         runtime,
         settings,
         vars: { WB_TOOL_NAME: tool.name, WB_HOME: home },
-        programArgs: finalArgs,
+        programArgs,
         env,
         logPrefix: tool.id,
       });

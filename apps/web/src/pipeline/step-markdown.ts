@@ -1,0 +1,45 @@
+import type { PipelineStep } from '@workbench/shared';
+import { gt } from '../i18n';
+
+/**
+ * 流水线步骤描述同步（D12）。
+ * 描述中以 `<!-- wb:steps:start -->` / `<!-- wb:steps:end -->` 包裹自动生成的步骤说明块，
+ * 每次步骤增删改排后**仅重写标记之间的内容**，标记之外的用户自写内容原样保留。
+ * 标记不存在时在末尾追加标记块。
+ */
+const START = '<!-- wb:steps:start -->';
+const END = '<!-- wb:steps:end -->';
+
+export function syncStepMarkdown(description: string, steps: PipelineStep[]): string {
+  const block = renderBlock(steps);
+  const startIdx = description.indexOf(START);
+  const endIdx = description.indexOf(END);
+
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const before = description.slice(0, startIdx + START.length);
+    const after = description.slice(endIdx);
+    return `${before}\n${block}\n${after}`;
+  }
+
+  // 标记不存在：在末尾追加标记块（保留已有内容）
+  const trimmed = description.trimEnd();
+  const sep = trimmed ? `${trimmed}\n\n` : '';
+  return `${sep}${START}\n${block}\n${END}\n`;
+}
+
+function renderBlock(steps: PipelineStep[]): string {
+  if (!steps || steps.length === 0) return '';
+  const lines: string[] = [];
+  steps.forEach((step, i) => {
+    lines.push(`### ${i + 1}. ${step.name || '—'}`);
+    const mode = step.mode === 'parallel' ? gt('pipeline.modeParallel') : gt('pipeline.modeSerial');
+    lines.push(`- ${gt('pipeline.modeLabel')}：${mode}`);
+    for (const script of step.scripts) {
+      const source =
+        script.source === 'tool' ? gt('pipeline.scriptFromTool') : gt('pipeline.scriptInline');
+      lines.push(`  - ${source}：${script.label || script.id}`);
+    }
+    lines.push('');
+  });
+  return lines.join('\n').trimEnd();
+}

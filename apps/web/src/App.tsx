@@ -4,11 +4,15 @@ import { useI18n } from './i18n';
 import { api } from './api/client';
 import { AgentPage } from './pages/AgentPage';
 import { ModulesPage } from './pages/ModulesPage';
+import { PipelinesPage } from './pages/PipelinesPage';
+import { PipelineEditorPage } from './pages/PipelineEditorPage';
+import { PipelineRunPage } from './pages/PipelineRunPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
   IconAgent,
   IconModules,
+  IconPipelines,
   IconTools,
   IconSettings,
   IconChevron,
@@ -25,6 +29,7 @@ function Sidebar() {
   const items = [
     { to: '/agent', label: t('nav.agent'), Icon: IconAgent },
     { to: '/modules', label: t('nav.modules'), Icon: IconModules },
+    { to: '/pipelines', label: t('nav.pipelines'), Icon: IconPipelines },
     { to: '/tools', label: t('nav.tools'), Icon: IconTools },
     { to: '/settings', label: t('nav.settings'), Icon: IconSettings },
   ];
@@ -73,7 +78,9 @@ function Topbar() {
     '/tools': { title: t('page.toolsTitle'), subtitle: t('page.toolsSubtitle') },
     '/settings': { title: t('page.settingsTitle'), subtitle: t('page.settingsSubtitle') },
   };
-  const meta = titles[location.pathname] ?? { title: t('app.name'), subtitle: '' };
+  const meta = location.pathname.startsWith('/pipelines')
+    ? { title: t('page.pipelinesTitle'), subtitle: t('page.pipelinesSubtitle') }
+    : titles[location.pathname] ?? { title: t('app.name'), subtitle: '' };
 
   const toggleLocale = () => {
     const next = locale === 'zh' ? 'en' : 'zh';
@@ -133,6 +140,10 @@ export function App() {
           <Routes>
             <Route path="/" element={<Navigate to="/agent" replace />} />
             <Route path="/modules" element={<ModulesPage />} />
+            <Route path="/pipelines" element={<PipelinesPage />} />
+            <Route path="/pipelines/new" element={<PipelineEditorPage />} />
+            <Route path="/pipelines/:id/edit" element={<PipelineEditorPage />} />
+            <Route path="/pipelines/:id/runs/:runId" element={<PipelineRunPage />} />
             <Route path="/tools" element={<ToolsPage />} />
             {/* /settings 由常驻容器渲染，这里仅占位以匹配路由 */}
             <Route path="/settings" element={null} />

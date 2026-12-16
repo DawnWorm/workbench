@@ -8,12 +8,6 @@ import type { Pipeline, Settings, Step } from '@workbench/shared';
  *   因此这里只依赖 Settings，不读 Tool.runtimeOverride。
  * - 所有平台动作由 PlatformAdapter 承担（检测在 /api/runtime/home），本模块只做纯字符串处理。
  */
-export function quoteShell(value: string, shell: string): string {
-  if (shell === 'powershell') return `'${value.replace(/'/g, "''")}'`;
-  if (shell === 'cmd') return `"${value.replace(/"/g, '""')}"`;
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
-}
-
 /** 从设置中读取 Home 路径；空/未配置返回 undefined */
 export function resolveHomePath(settings?: Settings): string | undefined {
   const p = settings?.runtime?.home?.path?.trim();
@@ -27,6 +21,8 @@ export function resolveHomePath(settings?: Settings): string | undefined {
  * 或裸写（`cd C:\Users\AI\...`）两种都有。若在替换时统一加引号，带引号的脚本会变成
  * `''C:\Users\AI'\...'` 这种破坏语法的写法。让 `${WB_HOME}` 等价于原来的裸路径，
  * 由脚本作者按原有写法自行决定是否包引号，可保证迁移前后语义完全一致。
+ *
+ * 工具参数模板（`{{name}}` / `${name}`）采用同一策略，见 tool.executor 的 template 注入。
  */
 export function substituteHome(text: string, home: string): string {
   return text.replaceAll('${WB_HOME}', home).replaceAll('{{WB_HOME}}', home);
