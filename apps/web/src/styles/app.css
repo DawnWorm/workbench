@@ -4917,6 +4917,411 @@ details.agent-block.is-open > summary.agent-block-head::after {
   outline: none;
 }
 
+/* ============ 增强 Markdown：嵌入卡片 ============ */
+.embed-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  margin: 12px 0;
+  overflow: hidden;
+}
+
+.embed-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--bg-subtle);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.18s ease;
+}
+
+.embed-card-head:hover {
+  background: var(--primary-soft);
+}
+
+.embed-card-icon {
+  display: grid;
+  place-items: center;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.embed-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed-card-kind {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  flex-shrink: 0;
+}
+
+.embed-ambiguous-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  flex-shrink: 0;
+}
+
+.embed-exec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 7px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.embed-exec-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.embed-card-arrow {
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.embed-exec-btn + .embed-card-arrow {
+  margin-left: 0;
+}
+
+.embed-card-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.embed-card-desc {
+  font-size: 13px;
+}
+
+.embed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.embed-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.2px;
+}
+
+.embed-card-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  padding: 4px 0;
+}
+
+.embed-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.embed-step {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.embed-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.embed-step-index {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.embed-step-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed-mode-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+  flex-shrink: 0;
+}
+
+.embed-scripts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.embed-script-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.embed-script-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.embed-script {
+  margin: 0;
+  background: var(--bg-subtle);
+  padding: 8px 10px;
+  border-radius: 8px;
+  white-space: normal;
+  overflow-x: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+/* 代码行号：长行按容器宽度换行，不横向滚动 */
+.embed-code-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.embed-code-no {
+  flex: 0 0 auto;
+  min-width: 2.2em;
+  text-align: right;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.embed-code-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-body .embed-script {
+  overflow-x: hidden;
+}
+
+.embed-link {
+  font-size: 12.5px;
+  color: var(--primary);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.embed-link:hover {
+  text-decoration: underline;
+}
+
+.embed-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.embed-params {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.embed-param {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.embed-param-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.embed-param-type {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.embed-ref-script {
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.embed-ref-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+}
+
+.embed-ref-name {
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed-ref-tag {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+  flex-shrink: 0;
+}
+
+.embed-ref-body {
+  padding: 0 9px 9px;
+}
+
+.embed-fallback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  margin: 10px 0;
+}
+
+.embed-card-body .embed-fallback {
+  margin: 0;
+}
+
+.embed-fallback.error {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.embed-exec-msg {
+  font-size: 12px;
+  color: var(--success);
+}
+
+.embed-card > .embed-exec-msg {
+  padding: 0 14px 10px;
+}
+
+.embed-exec-msg.error {
+  color: var(--danger);
+}
+
+/* ============ 实体预览弹窗 ============ */
+.modal-lg {
+  width: min(920px, 92vw);
+  max-height: 86vh;
+}
+
+.entity-preview-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.entity-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.entity-preview-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.entity-preview-desc {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  background: var(--bg-card);
+}
+
+
 /* 步骤内脚本卡 */
 .script-card {
   display: flex;

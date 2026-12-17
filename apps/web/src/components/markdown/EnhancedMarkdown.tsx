@@ -1,0 +1,49 @@
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { CodeBlock } from './CodeBlock';
+import { EmbedFallback } from './EmbedFallback';
+import { EmbeddedEntityCard } from './EmbeddedEntityCard';
+import { parseEmbedFence } from './embedParser';
+
+export interface EnhancedMarkdownProps {
+  text: string;
+  /** 嵌入卡片是否允许执行；默认 false */
+  allowExecute?: boolean;
+  className?: string;
+}
+
+/**
+ * 增强 Markdown 渲染：非嵌入内容与既有 `.md-body` 渲染一致；
+ * `wb-tool` / `wb-pipeline` 围栏渲染为只读实体卡片。
+ */
+export function EnhancedMarkdown({ text, allowExecute = false, className }: EnhancedMarkdownProps) {
+  if (!text.trim()) return null;
+
+  // 仅拦截 pre>code[class*=language-wb-*]；其余代码块统一带行号渲染，行内 code 不覆盖
+  const pre = (props: { children?: ReactNode }) => {
+    const child = Children.toArray(props.children)[0];
+    if (isValidElement(child)) {
+      const code = child as ReactElement<{ className?: string; children?: ReactNode }>;
+      const raw = String(code.props.children ?? '').replace(/\n$/, '');
+      const match = /language-(wb-tool|wb-pipeline)/.exec(code.props.className ?? '');
+      if (match) {
+        const spec = parseEmbedFence(match[1], raw);
+        if (!spec) return <EmbedFallback kind="missing-id" />;
+        return <EmbeddedEntityCard spec={spec} allowExecute={allowExecute} />;
+      }
+      return <CodeBlock text={raw} className={code.props.className} />;
+    }
+    return <pre>{props.children}</pre>;
+  };
+
+  const components: Components = { pre };
+
+  return (
+    <div className={className ? `md-body ${className}` : 'md-body'}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}

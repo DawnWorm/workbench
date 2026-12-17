@@ -12,6 +12,7 @@ import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import { PipelineTransferModal } from '../components/PipelineTransferModal';
 import { PipelineParamModal } from '../components/runtime/PipelineParamModal';
+import { EntityPreviewModal } from '../components/preview/EntityPreviewModal';
 import { useI18n } from '../i18n';
 import {
   IconPipelines,
@@ -34,6 +35,7 @@ import {
   IconUpload,
   IconMore,
   IconPlay,
+  IconFile,
 } from '../components/Icons';
 
 /** 是否有引用的工具已被删除 */
@@ -81,6 +83,8 @@ export function PipelinesPage() {
   const [transfer, setTransfer] = useState<'export' | 'import' | null>(null);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
   const [cardMenuFor, setCardMenuFor] = useState<string | null>(null);
+  // 预览弹窗：当前预览的流水线 id
+  const [previewFor, setPreviewFor] = useState<string | null>(null);
 
   const [paramFor, setParamFor] = useState<PipelineDef | null>(null);
   const [paramList, setParamList] = useState<PipelineRequiredParam[]>([]);
@@ -319,6 +323,9 @@ export function PipelinesPage() {
         <button onClick={() => { setCardMenuFor(null); navigate(`/pipelines/${p.id}/edit`); }}>
           <IconEdit size={16} /> {tr('pipelines.editAction')}
         </button>
+        <button onClick={() => { setCardMenuFor(null); setPreviewFor(p.id); }}>
+          <IconFile size={16} /> {tr('preview.action')}
+        </button>
         <button onClick={() => { setCardMenuFor(null); void handleCopy(p); }}>
           <IconCopy size={16} /> {tr('common.copy')}
         </button>
@@ -499,6 +506,9 @@ export function PipelinesPage() {
               </button>
               <button className="card-tool" onClick={() => navigate(`/pipelines/${p.id}/edit`)} title={tr('common.edit')}>
                 <IconEdit size={15} />
+              </button>
+              <button className="card-tool" onClick={() => setPreviewFor(p.id)} title={tr('preview.action')}>
+                <IconFile size={15} />
               </button>
               <button className="card-tool danger" onClick={() => void handleDelete(p)} title={tr('common.delete')}>
                 <IconTrash size={15} />
@@ -752,6 +762,15 @@ export function PipelinesPage() {
             void doExecute(target, values);
           }}
           onClose={() => setParamFor(null)}
+        />
+      )}
+
+      {previewFor && (
+        <EntityPreviewModal
+          open
+          kind="pipeline"
+          entityId={previewFor}
+          onClose={() => setPreviewFor(null)}
         />
       )}
 

@@ -10,6 +10,11 @@ import { gt } from '../i18n';
 const START = '<!-- wb:steps:start -->';
 const END = '<!-- wb:steps:end -->';
 
+/** 渲染前移除自动步骤块的 HTML 注释标记（保留块内 Markdown 内容） */
+export function stripStepMarkers(description: string): string {
+  return description.replace(/<!--\s*wb:steps:(start|end)\s*-->/g, '');
+}
+
 export function syncStepMarkdown(description: string, steps: PipelineStep[]): string {
   const block = renderBlock(steps);
   const startIdx = description.indexOf(START);

@@ -21,6 +21,8 @@ import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { ParamEditor } from '../components/runtime/ParamEditor';
 import { ParamPromptModal } from '../components/runtime/ParamPromptModal';
+import { OpenWithModal } from '../components/OpenWithModal';
+import { EntityPreviewModal } from '../components/preview/EntityPreviewModal';
 import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
 import { RuntimePreview } from '../components/runtime/RuntimePreview';
 import { BatchExecuteModal, userParamsOf } from '../components/runtime/BatchExecuteModal';
@@ -60,6 +62,7 @@ import {
   IconBookmark,
   IconPlay,
   IconRocket,
+  IconFile,
 } from '../components/Icons';
 
 const EMPTY_STEP: Step = {
@@ -117,6 +120,8 @@ export function ToolsPage() {
   const importFileRef = useRef<HTMLInputElement>(null);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
   const [cardMenuFor, setCardMenuFor] = useState<string | null>(null);
+  // 预览弹窗：当前预览的工具 id
+  const [previewFor, setPreviewFor] = useState<string | null>(null);
   const [copyChoiceFor, setCopyChoiceFor] = useState<Tool | null>(null);
   // 批量删除模式：所有工具可选，勾选后底部删除条二次确认
   const [batchDeleteMode, setBatchDeleteMode] = useState(false);
@@ -737,6 +742,9 @@ export function ToolsPage() {
                   <button onClick={() => { setCardMenuFor(null); openEdit(t); }}>
                     <IconEdit size={16} /> {tr('common.edit')}
                   </button>
+                  <button onClick={() => { setCardMenuFor(null); setPreviewFor(t.id); }}>
+                    <IconFile size={16} /> {tr('preview.action')}
+                  </button>
                   <div className="dropdown-sep" />
                   <button className="danger" onClick={() => { setCardMenuFor(null); handleDelete(t); }}>
                     <IconTrash size={16} /> {tr('common.delete')}
@@ -845,6 +853,7 @@ export function ToolsPage() {
             </button>
             <button className="card-tool" onClick={() => handleCopy(t)} title={tr('tools.copyTitle')}><IconCopy size={15} /></button>
             <button className="card-tool" onClick={() => openEdit(t)} title={tr('common.edit')}><IconEdit size={15} /></button>
+            <button className="card-tool" onClick={() => setPreviewFor(t.id)} title={tr('preview.action')}><IconFile size={15} /></button>
             <button className="card-tool danger" onClick={() => handleDelete(t)} title={tr('common.delete')}><IconTrash size={15} /></button>
           </span>
         </div>
@@ -1092,6 +1101,16 @@ export function ToolsPage() {
           tool={syncFor}
           onClose={() => setSyncFor(null)}
           onSynced={() => void load()}
+        />
+      )}
+
+      {previewFor && (
+        <EntityPreviewModal
+          open
+          kind="tool"
+          entityId={previewFor}
+          onClose={() => setPreviewFor(null)}
+          onOpenEditor={(tool) => { setPreviewFor(null); openEdit(tool); }}
         />
       )}
 
@@ -1748,38 +1767,3 @@ function ToolForm({
   );
 }
 
-function OpenWithModal({
-  options,
-  onChoose,
-  onClose,
-}: {
-  options: { label: string; command: string }[];
-  onChoose: (command: string) => void;
-  onClose: () => void;
-}) {
-  const [custom, setCustom] = useState('');
-  const { t } = useI18n();
-  return (
-    <div className="modal-overlay">
-      <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>{t('tools.openWithTitle')}</h3>
-          <button className="icon-btn" onClick={onClose} title={t('common.close')}><IconClose size={18} /></button>
-        </div>
-        <div className="form">
-          {options.map((o) => (
-            <button key={o.command} className="btn secondary" onClick={() => onChoose(o.command)}>{o.label}</button>
-          ))}
-          <div className="form-row">
-            <label>{t('tools.openWithCustom')}</label>
-            <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={t('tools.openWithPlaceholder')} />
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button className="btn" onClick={() => custom.trim() && onChoose(custom.trim())}>{t('tools.useThis')}</button>
-        </div>
-      </div>
-    </div>
-  );
-}

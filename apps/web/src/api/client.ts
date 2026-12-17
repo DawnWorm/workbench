@@ -1,7 +1,8 @@
 import type { ApiError } from '@workbench/shared';
 import { gt, translateSys } from '../i18n';
 
-const BASE = import.meta.env.VITE_API_BASE ?? '';
+// 非 Vite 环境（如 tsx 单测）下 import.meta.env 不存在，可选链保证可加载
+const BASE = import.meta.env?.VITE_API_BASE ?? '';
 
 interface RequestOptions extends RequestInit {
   /** 禁用 5xx 自动重试（用于交互型长请求，如系统文件选择器） */
@@ -42,14 +43,19 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
       }
     }
     // 服务端 message 可能是 `sys:` 协议 key，统一在此翻译
-    throw new Error(translateSys(err?.message) || gt('sys.requestFailed', { p1: res.status }));
+    const error = new Error(translateSys(err?.message) || gt('sys.requestFailed', { p1: res.status })) as Error & {
+      /** HTTP 状态码：调用方可据此区分 404（不存在）与其他失败 */
+      status?: number;
+    };
+    error.status = res.status;
+    throw error;
   }
 
   return body as T;
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
+  get: <T>(path: string, opts?: RequestOptions) => request<T>(path, opts),
   post: <T>(path: string, body?: unknown, opts?: RequestOptions) =>
     request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), ...opts }),
   put: <T>(path: string, body?: unknown) =>
