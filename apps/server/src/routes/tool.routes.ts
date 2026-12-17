@@ -3,9 +3,10 @@ import type { RuntimeKind, ToolBatchItem } from '@workbench/shared';
 import type { ToolService } from '../services/tool.service.js';
 import type { ToolExecutor } from '../services/tool.executor.js';
 import type { ToolBatchService } from '../services/tool.batch.js';
+import type { ToolRunRegistry } from '../services/tool.run.registry.js';
 import type { RuntimeSyncSelections, ToolInput } from '../services/tool.service.js';
 import { AppError } from '../errors.js';
-import { detectInterpreter, listInterpreters } from '../services/runtime.detector.js';
+import { detectInterpreter, listInterpreters, clearWhichCache, clearDetectCache } from '../services/runtime.detector.js';
 import { inspectParams } from '../services/param.inspector.js';
 import { probeHelp } from '../services/param.help.js';
 
@@ -15,6 +16,7 @@ export function registerToolRoutes(
   toolService: ToolService,
   toolExecutor: ToolExecutor,
   toolBatch: ToolBatchService,
+  toolRuns: ToolRunRegistry,
 ): void {
   app.get('/api/tools', async () => toolService.list());
 
@@ -42,6 +44,13 @@ export function registerToolRoutes(
   }>('/api/tools/:id/execute', async (req) => {
     const tool = toolService.get(req.params.id);
     return toolExecutor.execute(tool, { args: req.body?.args });
+  });
+
+  // 命令类工具的真实执行状态（execute 返回 runId 后轮询）
+  app.get<{ Params: { runId: string } }>('/api/tools/runs/:runId', async (req) => {
+    const run = toolRuns.get(req.params.runId);
+    if (!run) throw new AppError('RUN_NOT_FOUND', 'sys:notFound', 404);
+    return run;
   });
 
   // 批量执行：入队后按全局并发上限执行，进度经 /ws 推送
@@ -119,6 +128,9 @@ export function registerToolRoutes(
     if (!['shell', 'python', 'node', 'java'].includes(kind)) {
       return { detected: undefined };
     }
+    // 该接口同时是「重新探测」入口：探测前清空缓存，确保识别新安装/切换的运行时
+    clearWhichCache();
+    clearDetectCache();
     return { detected: await detectInterpreter(kind, { preferred, scriptPath, desiredVersion }) };
   });
 

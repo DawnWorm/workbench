@@ -9,6 +9,7 @@ import type {
   ToolBatchItem,
   PipelineStep,
   PreviewResult,
+  ToolRunRecord,
 } from '@workbench/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
@@ -21,6 +22,8 @@ import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { ParamEditor } from '../components/runtime/ParamEditor';
 import { ParamPromptModal } from '../components/runtime/ParamPromptModal';
+import { loadToolParamValues, saveParamValues } from '../components/runtime/paramMemory';
+import { CodeBlock } from '../components/markdown/CodeBlock';
 import { OpenWithModal } from '../components/OpenWithModal';
 import { EntityPreviewModal } from '../components/preview/EntityPreviewModal';
 import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
@@ -348,6 +351,10 @@ export function ToolsPage() {
   const closeSearch = () => { clear(); setSearchOpen(false); };
 
   const [promptFor, setPromptFor] = useState<Tool | null>(null);
+  // 命令类工具真实执行状态（execute 返回 runId 后轮询）
+  const [runStatus, setRunStatus] = useState<Record<string, ToolRunRecord>>({});
+  // 执行失败弹窗（展示失败原因与参数替换后的脚本）
+  const [execError, setExecError] = useState<{ toolName: string; message: string; script?: string } | null>(null);
 
   // 提示信息 10 秒后自动隐藏
   const [notice, setNotice] = useState('');
@@ -361,6 +368,43 @@ export function ToolsPage() {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
   }, []);
 
+  /** 轮询命令类工具的真实执行结果，直到进程退出（成功/失败） */
+  const pollRun = (toolId: string, runId: string, toolName: string, openError = true) => {
+    const startedAt = Date.now();
+    // 前 30 秒高频（短脚本），之后降频（长驻服务），避免无谓请求
+    const nextInterval = () => (Date.now() - startedAt < 30_000 ? 2000 : 10000);
+    const tick = async () => {
+      try {
+        const rec = await api.get<ToolRunRecord>(`/api/tools/runs/${runId}`, { noRetry: true });
+        setRunStatus((prev) => ({ ...prev, [toolId]: rec }));
+        if (rec.status === 'running') {
+          setTimeout(() => void tick(), nextInterval());
+          return;
+        }
+        if (rec.status === 'failed') {
+          const msg = translateSys(rec.error ?? '') || tr('tools.execFailedStatus');
+          notify(`${rec.toolName}: ${tr('tools.execFailedStatus')}`);
+          if (openError) setExecError({ toolName: rec.toolName, message: msg, script: rec.script });
+        } else {
+          notify(`${rec.toolName}: ${tr('tools.execSucceeded')}`);
+        }
+      } catch {
+        // 记录已过期或服务重启：停止轮询
+      }
+    };
+    setRunStatus((prev) => ({
+      ...prev,
+      [toolId]: {
+        id: runId,
+        toolId,
+        toolName,
+        status: 'running',
+        startedAt: Date.now(),
+      },
+    }));
+    setTimeout(() => void tick(), 1000);
+  };
+
   const doExecute = async (t: Tool, args?: Record<string, string>) => {
     // app 类型已在运行时不重复打开
     if (t.type === 'app' && runningMap[t.id]) return;
@@ -370,13 +414,21 @@ export function ToolsPage() {
         message: string;
         needsOpenWith?: boolean;
         openWithOptions?: { label: string; command: string }[];
+        runId?: string;
+        script?: string;
       }>(`/api/tools/${t.id}/execute`, args ? { args } : undefined, { noRetry: true });
       if (res.needsOpenWith && res.openWithOptions) {
         setOpenWithFor({ id: t.id, options: res.openWithOptions });
       }
       // 执行结果必须可见：成功/失败都提示，不再静默
       if (res.ok === false) {
-        notify(`${t.name}: ${translateSys(res.message) || res.message}`);
+        const msg = translateSys(res.message) || res.message;
+        notify(`${t.name}: ${msg}`);
+        setExecError({ toolName: t.name, message: msg, script: res.script });
+      } else if (res.runId) {
+        // 命令类：启动成功不等于执行完成，以真实退出状态为准
+        notify(`${t.name}: ${tr('tools.execRunning')}`);
+        pollRun(t.id, res.runId, t.name);
       } else if (t.type === 'command' || t.type === 'bookmark') {
         notify(`${t.name}: ${translateSys(res.message) || res.message}`);
       }
@@ -501,6 +553,10 @@ export function ToolsPage() {
           msg += ` · ${tr('tools.batchExecFailList', { list: failNames.join(', ') })}`;
         }
         notify(msg);
+      }
+      // 批量项启动成功不等于执行完成：按 runId 轮询真实退出状态
+      for (const [id, runId] of Object.entries(summary.runIds)) {
+        pollRun(id, runId, names[id] ?? id, false);
       }
       // app 打开后稍等再查状态，随后周期性轮询会持续校正
       if (list.some((t) => t.type === 'app')) {
@@ -668,6 +724,19 @@ export function ToolsPage() {
     );
   };
 
+  /** 命令类工具真实执行状态标识 */
+  const execBadge = (t: Tool) => {
+    const run = runStatus[t.id];
+    if (!run) return null;
+    if (run.status === 'running') {
+      return <span className="flag flag-running">{tr('tools.execRunning')}</span>;
+    }
+    if (run.status === 'failed') {
+      return <span className="flag flag-error">{tr('tools.execFailedStatus')}</span>;
+    }
+    return <span className="flag">{tr('tools.execSucceeded')}</span>;
+  };
+
   const favorites = sortByPinned(tools.filter((t) => t.favorite));
 
   // 添加卡片：卡片模式为网格项（跟随最后一张），列表模式为底部整行
@@ -773,6 +842,7 @@ export function ToolsPage() {
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
             {runtimeBadge(t)}
             {riskBadge(t)}
+            {execBadge(t)}
             {t.favorite && <span className="flag flag-fav" title={tr('common.favorite')}><IconStar size={12} />{tr('common.favorite')}</span>}
           </span>
           <div className="card-actions" onClick={(e) => e.stopPropagation()}>
@@ -835,6 +905,7 @@ export function ToolsPage() {
             {running && <span className="flag flag-running">{tr('status.running')}</span>}
             {runtimeBadge(t)}
             {riskBadge(t)}
+            {execBadge(t)}
             {t.favorite && <IconStar size={13} className="inline-star" />}
           </div>
           <div className="list-desc">{t.description || tr('common.noDescription')}</div>
@@ -1077,17 +1148,9 @@ export function ToolsPage() {
         <ParamPromptModal
           toolName={promptFor.name}
           params={(promptFor.command?.params ?? []).filter((p) => p.mode === 'user')}
-          initial={(() => {
-            try {
-              return JSON.parse(localStorage.getItem(`wb:tool-params:${promptFor.id}`) ?? '{}') as Record<string, string>;
-            } catch {
-              return {};
-            }
-          })()}
+          initial={loadToolParamValues(promptFor.id)}
           onSubmit={(values, remember) => {
-            if (remember) {
-              localStorage.setItem(`wb:tool-params:${promptFor.id}`, JSON.stringify(values));
-            }
+            saveParamValues(promptFor.id, values, remember);
             const target = promptFor;
             setPromptFor(null);
             void doExecute(target, values);
@@ -1112,6 +1175,29 @@ export function ToolsPage() {
           onClose={() => setPreviewFor(null)}
           onOpenEditor={(tool) => { setPreviewFor(null); openEdit(tool); }}
         />
+      )}
+
+      {execError && (
+        <div className="modal-overlay">
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{execError.toolName} · {tr('tools.execFailedStatus')}</h3>
+              <button className="icon-btn" onClick={() => setExecError(null)} title={tr('common.close')}>
+                <IconClose size={18} />
+              </button>
+            </div>
+            <div className="modal-desc">{execError.message}</div>
+            {execError.script && (
+              <div className="form-section">
+                <div className="form-section-title">{tr('tools.executedScript')}</div>
+                <CodeBlock text={execError.script} />
+              </div>
+            )}
+            <div className="modal-footer">
+              <button className="btn secondary" onClick={() => setExecError(null)}>{tr('common.close')}</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {openWithFor && (
@@ -1325,18 +1411,17 @@ export function ToolsPage() {
           initial={(() => {
             const seed: Record<string, Record<string, string>> = {};
             for (const t of batchExecList) {
-              try {
-                seed[t.id] = JSON.parse(
-                  localStorage.getItem(`wb:tool-params:${t.id}`) ?? '{}',
-                ) as Record<string, string>;
-              } catch {
-                seed[t.id] = {};
-              }
+              seed[t.id] = loadToolParamValues(t.id);
             }
             return seed;
           })()}
-          onSubmit={(argsByTool) => {
-            // 批量执行填写的参数不持久化，仅用于本次提交
+          onSubmit={(argsByTool, remember) => {
+            // 勾选记忆时写入工具记忆与同名参数全局记忆
+            if (remember) {
+              for (const t of batchExecList) {
+                saveParamValues(t.id, argsByTool[t.id] ?? {}, true);
+              }
+            }
             const list = batchExecList;
             setBatchExecList(null);
             void runBatchExecute(list, argsByTool);
@@ -1622,6 +1707,7 @@ function ToolForm({
                 onChange={updateStep}
                 onRemove={removeStep}
                 onAdd={() => setStartSteps((st) => [...st, { ...EMPTY_STEP }])}
+                showLifecycle
                 actions={
                   <button
                     className="btn secondary small"

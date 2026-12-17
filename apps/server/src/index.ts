@@ -10,6 +10,7 @@ import { ToolService } from './services/tool.service.js';
 import { ToolExecutor } from './services/tool.executor.js';
 import { ToolExecutionGate } from './services/tool.gate.js';
 import { ToolBatchService } from './services/tool.batch.js';
+import { ToolRunRegistry } from './services/tool.run.registry.js';
 import { SettingsService } from './services/settings.service.js';
 import { PipelineService } from './services/pipeline.service.js';
 import { PipelineRunService } from './services/pipeline.run.service.js';
@@ -62,11 +63,14 @@ async function main(): Promise<void> {
   const toolService = new ToolService(store, settingsService);
   // 全局执行闸门：单点与批量共享同一并发上限
   const toolGate = new ToolExecutionGate(config.toolExecConcurrency);
+  // 命令类工具运行记录：execute 返回 runId，前端轮询真实执行结果
+  const toolRuns = new ToolRunRegistry();
   const toolExecutor = new ToolExecutor(
     platform,
     settingsService,
     path.join(config.dataDir, 'logs'),
     toolGate,
+    toolRuns,
   );
   const toolBatch = new ToolBatchService(toolService, toolExecutor, {
     concurrency: config.toolExecConcurrency,
@@ -148,7 +152,7 @@ async function main(): Promise<void> {
 
   // 路由
   registerModuleRoutes(app, moduleService, processManager);
-  registerToolRoutes(app, toolService, toolExecutor, toolBatch);
+  registerToolRoutes(app, toolService, toolExecutor, toolBatch, toolRuns);
   registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview);
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
   registerPickerRoutes(app, platform);

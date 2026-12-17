@@ -22,6 +22,7 @@ export function PipelineEditor({
   onRemove,
   onAdd,
   actions,
+  showLifecycle = false,
 }: {
   title: string;
   hint: string;
@@ -31,6 +32,8 @@ export function PipelineEditor({
   onAdd: () => void;
   /** 标题右侧的附加操作（如预执行） */
   actions?: ReactNode;
+  /** 是否展示「执行方式」（生命周期）选择；模块启停页不展示 */
+  showLifecycle?: boolean;
 }) {
   const { t } = useI18n();
 
@@ -264,12 +267,30 @@ export function PipelineEditor({
                   <option value="foreground">{t('pipeline.foreground')}</option>
                 </select>
               </label>
+              {showLifecycle && (
+                <label className="step-field step-field-compact">
+                  <span className="step-label">{t('pipeline.lifecycle')}</span>
+                  <select
+                    value={s.lifecycle ?? 'daemon'}
+                    onChange={(e) => onChange({ lifecycle: e.target.value as Step['lifecycle'] }, i)}
+                  >
+                    <option value="daemon">{t('pipeline.lifecycleDaemon')}</option>
+                    <option value="once">{t('pipeline.lifecycleOnce')}</option>
+                  </select>
+                </label>
+              )}
               <label className="step-field step-field-compact">
                 <span className="step-label">{t('pipeline.labelTimeout')}</span>
                 <input
                   type="number"
+                  min={0}
                   value={s.timeout}
-                  onChange={(e) => onChange({ timeout: Number(e.target.value) || 60 }, i)}
+                  onChange={(e) => {
+                    // 显式 0 = 不超时；仅清空输入时回退默认 60
+                    const raw = e.target.value;
+                    const n = Number(raw);
+                    onChange({ timeout: raw === '' ? 60 : Number.isFinite(n) ? Math.max(0, n) : 0 }, i);
+                  }}
                 />
               </label>
               <label className="step-field step-field-compact">
@@ -280,6 +301,12 @@ export function PipelineEditor({
                 </select>
               </label>
             </div>
+
+            <div className="step-hint">{t('pipeline.timeoutUnlimitedHint')}</div>
+            {showLifecycle && <div className="step-hint">{t('pipeline.lifecycleHint')}</div>}
+            {showLifecycle && s.display === 'foreground' && (
+              <div className="step-hint">{t('pipeline.lifecycleForegroundHint')}</div>
+            )}
           </div>
         );
       })}

@@ -5277,6 +5277,10 @@ details.agent-block.is-open > summary.agent-block-head::after {
   padding: 0 14px 10px;
 }
 
+.embed-card > .embed-exec-script {
+  padding: 0 14px 10px;
+}
+
 .embed-exec-msg.error {
   color: var(--danger);
 }

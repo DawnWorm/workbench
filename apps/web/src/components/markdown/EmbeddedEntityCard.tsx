@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { PipelineDef, PipelineRequiredParam, Tool } from '@workbench/shared';
+import type { PipelineDef, PipelineRequiredParam, Tool, ToolRunRecord } from '@workbench/shared';
 import { api } from '../../api/client';
 import { translateSys, useI18n } from '../../i18n';
 import { IconChevronDown, IconChevronUp, IconPipelines, IconPlay, IconTools } from '../Icons';
@@ -10,6 +10,7 @@ import { ParamPromptModal } from '../runtime/ParamPromptModal';
 import { PipelineParamModal } from '../runtime/PipelineParamModal';
 import { userParamsOf } from '../runtime/BatchExecuteModal';
 import { OpenWithModal } from '../OpenWithModal';
+import { CodeBlock } from './CodeBlock';
 import { EmbedFallback } from './EmbedFallback';
 import { EntityReadonly } from './EntityReadonly';
 import { embedLoader, isNotFoundError, loadEmbedEntity, type EmbedEntity } from './embedLoader';
@@ -20,6 +21,8 @@ interface ExecuteResponse {
   message: string;
   needsOpenWith?: boolean;
   openWithOptions?: { label: string; command: string }[];
+  runId?: string;
+  script?: string;
 }
 
 type LoadStatus = 'loading' | 'ready' | 'notfound' | 'error';
@@ -34,6 +37,7 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
   const [execState, setExecState] = useState<'idle' | 'running'>('idle');
   const [execMessage, setExecMessage] = useState('');
   const [execFailed, setExecFailed] = useState(false);
+  const [execScript, setExecScript] = useState<string | undefined>();
   const [promptTool, setPromptTool] = useState<Tool | null>(null);
   const [pipelinePrompt, setPipelinePrompt] = useState<{ pipeline: PipelineDef; params: PipelineRequiredParam[] } | null>(null);
   const [openWith, setOpenWith] = useState<{ toolId: string; options: { label: string; command: string }[] } | null>(null);
@@ -60,10 +64,38 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
     load();
   };
 
+  /** 轮询真实执行结果：启动成功不等于执行完成 */
+  const pollRun = (runId: string) => {
+    const startedAt = Date.now();
+    const nextInterval = () => (Date.now() - startedAt < 30_000 ? 2000 : 10000);
+    const tick = async () => {
+      try {
+        const rec = await api.get<ToolRunRecord>(`/api/tools/runs/${runId}`, { noRetry: true });
+        if (rec.status === 'running') {
+          setTimeout(() => void tick(), nextInterval());
+          return;
+        }
+        if (rec.status === 'failed') {
+          setExecFailed(true);
+          setExecMessage(t('embed.execFailed', { message: translateSys(rec.error ?? '') || t('tools.execFailedStatus') }));
+          setExecScript(rec.script);
+        } else {
+          setExecFailed(false);
+          setExecMessage(t('embed.executed'));
+          setExecScript(undefined);
+        }
+      } catch {
+        /* 记录过期或服务重启：停止轮询 */
+      }
+    };
+    setTimeout(() => void tick(), 1000);
+  };
+
   const execTool = async (tool: Tool, args?: Record<string, string>) => {
     setExecState('running');
     setExecMessage('');
     setExecFailed(false);
+    setExecScript(undefined);
     try {
       const res = await api.post<ExecuteResponse>(
         `/api/tools/${tool.id}/execute`,
@@ -76,6 +108,10 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
       if (res.ok === false) {
         setExecFailed(true);
         setExecMessage(translateSys(res.message) || res.message);
+        setExecScript(res.script);
+      } else if (res.runId) {
+        setExecMessage(t('embed.executing'));
+        pollRun(res.runId);
       } else {
         setExecMessage(t('embed.executed'));
       }
@@ -207,6 +243,12 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
 
       {execMessage && (
         <div className={execFailed ? 'embed-exec-msg error' : 'embed-exec-msg'}>{execMessage}</div>
+      )}
+
+      {execFailed && execScript && (
+        <div className="embed-exec-script">
+          <CodeBlock text={execScript} />
+        </div>
       )}
 
       {promptTool && (

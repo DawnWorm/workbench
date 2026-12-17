@@ -9,6 +9,7 @@ import { IDLE_PROBE_INTERVAL_MS, type Module, type ModuleStatus, type RuntimeSta
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner } from './pipeline.runner.js';
 import { which } from '../services/runtime.detector.js';
+import { preflightSteps } from '../services/shell.preflight.js';
 import { resolveHomePath, applyHomeToPipeline } from '../services/home.variable.js';
 
 const execFileP = promisify(execFile);
@@ -131,10 +132,18 @@ export class ProcessManager extends EventEmitter {
     this.setStatus(mod.id, 'starting', { currentStep: 'sys:starting' });
 
     try {
-      const results = await this.runner.run(applyHomeToPipeline(mod.start, home), {
+      const pipeline = applyHomeToPipeline(mod.start, home);
+      // 全量预检：runner 内已跳过逐步预检（skipPreflight），这里统一做一次
+      const blocked = preflightSteps(pipeline.steps ?? []);
+      if (blocked) {
+        this.setStatus(mod.id, 'error', { error: blocked });
+        return this.statuses.get(mod.id)!;
+      }
+      const results = await this.runner.run(pipeline, {
         // 模块的每个步骤按自己的 runtime 配置解析（Java / JS / Python）
         settings,
         vars: { WB_MODULE_NAME: mod.name, WB_HOME: home },
+        skipPreflight: true,
         observer: {
           // step.name 来自用户模块配置，属于用户数据，原样透传
           onStepStart: (step) => this.setStatus(mod.id, 'starting', { currentStep: step.name }),
@@ -166,10 +175,18 @@ export class ProcessManager extends EventEmitter {
     try {
       const settings = this.settings?.get();
       const home = resolveHomePath(settings);
-      await this.runner.run(home ? applyHomeToPipeline(mod.stop, home) : mod.stop, {
-        settings,
-        vars: { WB_MODULE_NAME: mod.name, ...(home ? { WB_HOME: home } : {}) },
-      });
+      const pipeline = home ? applyHomeToPipeline(mod.stop, home) : mod.stop;
+      // 与 start 同构：停止脚本也先做一次全量预检
+      const blocked = preflightSteps(pipeline.steps ?? []);
+      if (blocked) {
+        console.warn(`[process] 模块 ${mod.name} 停止脚本预检失败：${blocked}`);
+      } else {
+        await this.runner.run(pipeline, {
+          settings,
+          vars: { WB_MODULE_NAME: mod.name, ...(home ? { WB_HOME: home } : {}) },
+          skipPreflight: true,
+        });
+      }
     } catch (err) {
       // 停止失败不阻断状态置为 stopped
     }

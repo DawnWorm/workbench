@@ -98,6 +98,9 @@ export type DisplayType = 'background' | 'foreground';
 /** 步骤失败策略 */
 export type OnFailType = 'abort' | 'continue';
 
+/** 脚本生命周期：daemon=拉起即返回（默认）；once=等待退出并按退出码判定 */
+export type ScriptLifecycle = 'daemon' | 'once';
+
 /** 平台变体的键：Windows / POSIX（macOS + Linux） */
 export type PlatformKey = 'win' | 'posix';
 
@@ -138,6 +141,8 @@ export interface Step {
   display: DisplayType;
   /** 失败策略 */
   onFail: OnFailType;
+  /** 生命周期；缺省视为 daemon，保持升级前行为 */
+  lifecycle?: ScriptLifecycle;
 }
 
 /** 脚本流水线（启动/停止/检查均为此结构） */
@@ -522,6 +527,30 @@ export interface ToolBatchProgress {
   message?: string;
   /** 该项是否被取消（未执行） */
   cancelled?: boolean;
+  /** 命令类工具的运行记录 id（供前端查询真实执行结果） */
+  runId?: string;
+  /** 失败时参数替换后的脚本 */
+  script?: string;
+}
+
+/** 命令类工具的真实执行状态 */
+export type ToolRunStatus = 'running' | 'succeeded' | 'failed';
+
+/** 命令类工具的运行记录（内存态，服务重启后清空） */
+export interface ToolRunRecord {
+  id: string;
+  toolId: string;
+  toolName: string;
+  status: ToolRunStatus;
+  startedAt: number;
+  endedAt?: number;
+  exitCode?: number;
+  /** 失败说明（sys: 协议串） */
+  error?: string;
+  /** 参数替换后的实际脚本 */
+  script?: string;
+  /** 最近输出片段（截断） */
+  outputTail?: string;
 }
 
 /** 批量执行提交结果 */

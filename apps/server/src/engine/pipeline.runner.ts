@@ -15,6 +15,15 @@ export interface StepObserver {
   onLog?(step: Step, line: string): void;
 }
 
+/** 进程真正退出回调（不等 0.5s 观察窗，进程结束后才触发） */
+export type StepExitHandler = (
+  index: number,
+  step: Step,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  output: string,
+) => void;
+
 /** 单个步骤执行结果 */
 export interface StepResult {
   step: Step;
@@ -123,6 +132,10 @@ export class PipelineRunner {
       programArgs?: string[];
       /** 合并进子进程的环境变量（调用方需包含 process.env） */
       env?: Record<string, string>;
+      /** 子进程真正退出时回调（用于运行状态跟踪，不影响既有「立即返回」语义） */
+      onStepExit?: StepExitHandler;
+      /** 调用方已完成预检（工具/流水线/模块链路），跳过 runner 内的逐步预检 */
+      skipPreflight?: boolean;
     } = {},
   ): Promise<StepResult[]> {
     const results: StepResult[] = [];
@@ -138,10 +151,13 @@ export class PipelineRunner {
       };
 
       // 预检：缺 bash / PowerShell / Windows 时给明确错误，不让 spawn 抛 ENOENT
-      const blocked = preflightSteps([step]);
-      if (blocked) {
-        fail(blocked);
-        break;
+      // 调用方（工具 / 流水线脚本 / 模块启停）已做全量预检时传 skipPreflight 跳过
+      if (!opts.skipPreflight) {
+        const blocked = preflightSteps([step]);
+        if (blocked) {
+          fail(blocked);
+          break;
+        }
       }
 
       let runtime: ResolvedRuntime | undefined;
@@ -166,6 +182,8 @@ export class PipelineRunner {
         runtime,
         i === 0 ? (opts.programArgs ?? []) : [],
         env,
+        i,
+        opts.onStepExit,
       );
       results.push(result);
       opts.observer?.onStepEnd?.(step, i, steps.length, result.ok, result.output);
@@ -184,6 +202,8 @@ export class PipelineRunner {
     runtime?: ResolvedRuntime,
     programArgs: string[] = [],
     env?: Record<string, string>,
+    index = 0,
+    onStepExit?: StepExitHandler,
   ): Promise<StepResult> {
     return new Promise((resolve) => {
       const { cmd, args } = this.adapter.buildSpawnArgs(step, runtime, programArgs);
@@ -252,6 +272,57 @@ export class PipelineRunner {
         spawnError = err;
         logStream?.write(`[error] ${err.message}\n`);
       });
+
+      // 真实退出通知：close 只触发一次，供上层更新运行状态
+      if (onStepExit) {
+        child.on('close', (code, signal) => onStepExit(index, step, code, signal, output));
+      }
+
+      // 一次性快路径：等待进程真正退出，按退出码判定成败（前台窗口分支不进入此路径）
+      if (!isForeground && (step.lifecycle ?? 'daemon') === 'once') {
+        let settled = false;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (result: StepResult) => {
+          if (settled) return;
+          settled = true;
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          this.backgroundProcesses.delete(procKey);
+          logStream?.end();
+          resolve(result);
+        };
+
+        // 超时终止：<=0 视为不超时；到点按既有跨平台策略终止进程树
+        if (step.timeout > 0) {
+          timeoutTimer = setTimeout(() => {
+            this.stopProcess(procKey);
+            logStream?.write(`[runner] 超时 ${step.timeout}s，已终止进程\n`);
+            finish({
+              step,
+              ok: false,
+              output,
+              error: `sys:scriptTimeout:${JSON.stringify({ p1: String(step.timeout) })}`,
+            });
+          }, step.timeout * 1000);
+        }
+
+        child.on('close', (code, signal) => {
+          if (settled) return;
+          if (spawnError) {
+            finish({ step, ok: false, output, error: spawnError.message });
+          } else if (code === 0) {
+            if (logPath) logStream?.write(`[runner] 已执行完成 (exit 0)\n`);
+            finish({ step, ok: true, output });
+          } else {
+            finish({
+              step,
+              ok: false,
+              output,
+              error: `sys:scriptExited:${JSON.stringify({ p1: String(code ?? signal), p2: output.slice(-300) })}`,
+            });
+          }
+        });
+        return;
+      }
 
       // 关键：进程拉起后短暂观察（0.5s），若立即异常退出则判失败；
       // 否则视为「已在后台运行」，立即返回成功，不等待长驻脚本结束。

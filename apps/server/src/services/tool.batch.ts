@@ -129,11 +129,15 @@ export class ToolBatchService extends EventEmitter {
 
       let ok = false;
       let message: string | undefined;
+      let runId: string | undefined;
+      let script: string | undefined;
       try {
         const tool = this.tools.get(item.id);
         const res = await this.executor.execute(tool, item.args ? { args: item.args } : {});
         ok = res.ok !== false;
         message = ok ? undefined : res.message;
+        runId = res.runId;
+        script = ok ? undefined : res.script;
       } catch (err) {
         ok = false;
         message = (err as Error).message;
@@ -147,6 +151,8 @@ export class ToolBatchService extends EventEmitter {
         id: item.id,
         ok,
         message,
+        runId,
+        script,
       } satisfies ToolBatchProgress);
     }
 

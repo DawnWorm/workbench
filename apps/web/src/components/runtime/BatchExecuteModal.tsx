@@ -41,12 +41,13 @@ export function BatchExecuteModal({
   totalCount: number;
   /** 各工具上次填写过的参数值（仅用于预填，不持久化本次输入） */
   initial: Record<string, Record<string, string>>;
-  onSubmit: (argsByTool: Record<string, Record<string, string>>) => void;
+  onSubmit: (argsByTool: Record<string, Record<string, string>>, remember: boolean) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<ParamMode>('shared');
   const [error, setError] = useState('');
+  const [remember, setRemember] = useState(true);
 
   // 统一模式：参数名 → 值
   const [shared, setShared] = useState<Record<string, string>>(() => {
@@ -174,7 +175,7 @@ export function BatchExecuteModal({
       }
       argsByTool[tool.id] = args;
     }
-    onSubmit(argsByTool);
+    onSubmit(argsByTool, remember);
   };
 
   return (
@@ -240,6 +241,10 @@ export function BatchExecuteModal({
               ))}
 
           {error && <div className="form-error">{error}</div>}
+          <label className="remember-row">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            {t('tools.remember')}
+          </label>
         </div>
         <div className="modal-footer">
           <button className="btn secondary" onClick={onClose}>

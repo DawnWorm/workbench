@@ -14,11 +14,31 @@ export interface DetectedInterpreter {
   checkedAt: number;
 }
 
-/** 在 PATH（以及 Windows PATHEXT）中定位可执行文件，不经过 shell */
+/** `which` 结果缓存 TTL：同一进程内 PATH 极少变化，60s 足以覆盖一次执行 */
+const WHICH_TTL_MS = 60_000;
+const whichCache = new Map<string, { value: string | undefined; at: number }>();
+
+/** 清空可执行文件定位缓存（「重新探测」入口调用） */
+export function clearWhichCache(): void {
+  whichCache.clear();
+}
+
+/** 在 PATH（以及 Windows PATHEXT）中定位可执行文件，不经过 shell（带 TTL 缓存，失败也缓存） */
 export function which(command: string): string | undefined {
   if (command.includes('/') || command.includes('\\')) {
     return fs.existsSync(command) ? path.resolve(command) : undefined;
   }
+  const now = Date.now();
+  const hit = whichCache.get(command);
+  if (hit && now - hit.at < WHICH_TTL_MS) return hit.value;
+
+  const value = scanPath(command);
+  whichCache.set(command, { value, at: now });
+  return value;
+}
+
+/** 实际的 PATH 扫描（不缓存） */
+function scanPath(command: string): string | undefined {
   const exts = process.platform === 'win32'
     ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
     : [''];
@@ -103,12 +123,39 @@ function baseCandidates(kind: RuntimeKind): string[] {
   }
 }
 
+/** 解释器探测结果缓存 TTL */
+const DETECT_TTL_MS = 60_000;
+const detectCache = new Map<string, { value: DetectedInterpreter | undefined; at: number }>();
+
+/** 清空解释器探测缓存（「重新探测」入口调用） */
+export function clearDetectCache(): void {
+  detectCache.clear();
+}
+
 /**
- * 探测解释器：返回绝对路径与版本。
+ * 探测解释器：返回绝对路径与版本（带 TTL 缓存）。
  * 候选顺序：用户显式指定 → 项目虚拟环境 → PATH 上的标准命令。
  * 探测失败返回 undefined，由调用方给出友好提示，不让 spawn 裸报 ENOENT。
+ *
+ * 缓存键含脚本所在目录：`findVenv` 依赖脚本位置，不同项目 venv 不同，不能共用缓存。
  */
 export async function detectInterpreter(
+  kind: RuntimeKind,
+  opts: { preferred?: string; scriptPath?: string; desiredVersion?: string } = {},
+): Promise<DetectedInterpreter | undefined> {
+  const key = `${kind}|${opts.preferred ?? ''}|${opts.desiredVersion ?? ''}|${opts.scriptPath ? path.dirname(path.resolve(opts.scriptPath)) : ''}`;
+  const now = Date.now();
+  const hit = detectCache.get(key);
+  if (hit && now - hit.at < DETECT_TTL_MS) {
+    return hit.value ? structuredClone(hit.value) : undefined;
+  }
+
+  const value = await detectInterpreterUncached(kind, opts);
+  detectCache.set(key, { value, at: Date.now() });
+  return value ? structuredClone(value) : undefined;
+}
+
+async function detectInterpreterUncached(
   kind: RuntimeKind,
   opts: { preferred?: string; scriptPath?: string; desiredVersion?: string } = {},
 ): Promise<DetectedInterpreter | undefined> {

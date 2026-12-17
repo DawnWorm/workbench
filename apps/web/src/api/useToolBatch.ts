@@ -14,6 +14,8 @@ export interface ToolBatchSummary {
   cancelled: number;
   /** 失败项：id → 说明 */
   failures: Record<string, string>;
+  /** 已启动项：工具 id → 运行记录 id（供查询真实执行结果） */
+  runIds: Record<string, string>;
 }
 
 /** 未结束前的批次状态 */
@@ -25,9 +27,10 @@ interface BatchState {
   fail: number;
   cancelled: number;
   failures: Record<string, string>;
+  runIds: Record<string, string>;
 }
 
-const EMPTY: BatchState = { done: 0, total: 0, current: '', ok: 0, fail: 0, cancelled: 0, failures: {} };
+const EMPTY: BatchState = { done: 0, total: 0, current: '', ok: 0, fail: 0, cancelled: 0, failures: {}, runIds: {} };
 
 function wsUrl(): string {
   const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -69,6 +72,7 @@ export function useToolBatch() {
         total: p.total,
         current: namesRef.current[p.id] ?? p.id,
       };
+      if (p.runId) next.runIds = { ...next.runIds, [p.id]: p.runId };
       if (p.cancelled) next.cancelled += 1;
       else if (p.ok) next.ok += 1;
       else {
@@ -89,6 +93,7 @@ export function useToolBatch() {
           fail: next.fail,
           cancelled: next.cancelled,
           failures: next.failures,
+          runIds: next.runIds,
         });
       }
     },

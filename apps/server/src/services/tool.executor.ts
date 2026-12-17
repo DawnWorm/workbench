@@ -11,6 +11,7 @@ import { applyPipelineVariants } from '../engine/step.variant.js';
 import { preflightSteps } from './shell.preflight.js';
 import type { ToolExecutionGate } from './tool.gate.js';
 import { resolveHomePath, applyHomeToPipeline } from './home.variable.js';
+import type { ToolRunRegistry } from './tool.run.registry.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -19,6 +20,10 @@ export interface OpenResult {
   /** 是否触发「打开方式」选择（无默认打开方式时） */
   needsOpenWith?: boolean;
   openWithOptions?: { label: string; command: string }[];
+  /** 命令类工具的运行记录 id（真实执行结果需轮询 /api/tools/runs/:runId） */
+  runId?: string;
+  /** 失败时参数替换后的实际脚本 */
+  script?: string;
 }
 
 /** 启动参数：key 为参数名，值由服务端二次校验 */
@@ -36,6 +41,8 @@ export class ToolExecutor {
     private readonly logDir?: string,
     /** 全局执行闸门：限制同时启动的工具数（可选，便于测试与独立使用） */
     private readonly gate?: ToolExecutionGate,
+    /** 命令类工具运行记录：execute 返回 runId，前端据此轮询真实执行结果 */
+    private readonly runs?: ToolRunRegistry,
   ) {
     this.runner = new PipelineRunner(adapter, logDir);
   }
@@ -100,6 +107,41 @@ export class ToolExecutor {
       runtimeKind: runtime.kind,
     });
 
+    // 参数替换后的实际脚本（template 注入已生效），失败时回传给前端展示
+    const resolvedScript = pipeline.steps
+      .map((s, i) => `# ${i + 1}. ${s.name || 'step'}\n${s.command}`)
+      .join('\n\n');
+    const run = this.runs?.create({ toolId: tool.id, toolName: tool.name, script: resolvedScript });
+
+    let pending = 0;
+    let exitCode: number | undefined;
+    let lastOutput = '';
+    let exitError: { code: number | null; signal: NodeJS.Signals | null; output: string } | undefined;
+    const tail = (text: string) => text.slice(-300);
+
+    /** 所有已启动步骤都真正退出后，落终态（成功/失败） */
+    const finalizeIfDone = () => {
+      if (!run || pending > 0) return;
+      if (exitError) {
+        this.runs?.update(run.id, {
+          status: 'failed',
+          endedAt: Date.now(),
+          exitCode: exitError.code ?? undefined,
+          error: exitError.signal
+            ? `sys:scriptKilled:${JSON.stringify({ p1: tail(exitError.output) })}`
+            : `sys:scriptExited:${JSON.stringify({ p1: String(exitError.code), p2: tail(exitError.output) })}`,
+          outputTail: tail(exitError.output),
+        });
+      } else {
+        this.runs?.update(run.id, {
+          status: 'succeeded',
+          endedAt: Date.now(),
+          exitCode,
+          outputTail: tail(lastOutput),
+        });
+      }
+    };
+
     let results: StepResult[];
     try {
       results = await this.runner.run(applyHomeToPipeline(pipeline, home), {
@@ -110,6 +152,18 @@ export class ToolExecutor {
         programArgs,
         env,
         logPrefix: tool.id,
+        // 入口已做全量预检，避免 runner 内重复预检
+        skipPreflight: true,
+        observer: { onStepStart: () => { pending += 1; } },
+        onStepExit: (_index, _step, code, signal, output) => {
+          pending -= 1;
+          lastOutput = output;
+          if (code !== null) exitCode = code;
+          if (signal || (code !== null && code !== 0)) {
+            if (!exitError) exitError = { code, signal, output };
+          }
+          finalizeIfDone();
+        },
       });
     } finally {
       if (argDir) {
@@ -118,9 +172,24 @@ export class ToolExecutor {
     }
     const failed = results.find((r) => !r.ok);
     if (failed) {
-      return { ok: false, message: failed.error ?? 'sys:startFailed' };
+      if (run) {
+        this.runs?.update(run.id, {
+          status: 'failed',
+          endedAt: Date.now(),
+          error: failed.error ?? 'sys:startFailed',
+          outputTail: tail(failed.output),
+        });
+      }
+      return {
+        ok: false,
+        message: failed.error ?? 'sys:startFailed',
+        runId: run?.id,
+        script: resolvedScript,
+      };
     }
-    return { ok: true, message: 'sys:launched' };
+    // 拉起成功：长驻进程保持 running，退出后由 onStepExit 更新为终态
+    finalizeIfDone();
+    return { ok: true, message: 'sys:launched', runId: run?.id };
   }
 
   private async executeFile(tool: Tool): Promise<OpenResult> {
