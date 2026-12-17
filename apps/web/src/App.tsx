@@ -1,4 +1,5 @@
-import { Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Routes, Route, NavLink, Navigate, useLocation, matchPath } from 'react-router-dom';
 import { useTheme } from './theme/ThemeContext';
 import { useI18n } from './i18n';
 import { api } from './api/client';
@@ -122,6 +123,15 @@ export function App() {
   const location = useLocation();
   const isAgent = location.pathname === '/agent' || location.pathname === '/';
   const isSettings = location.pathname === '/settings';
+  // 编排页常驻挂载：新增/编辑期间切到其它菜单只隐藏不卸载，已填内容与已加载状态得以保留
+  const isPipelineEditor = Boolean(
+    matchPath('/pipelines/new', location.pathname) || matchPath('/pipelines/:id/edit', location.pathname),
+  );
+  const [lastEditorPath, setLastEditorPath] = useState<string | null>(null);
+  useEffect(() => {
+    if (isPipelineEditor) setLastEditorPath(location.pathname);
+  }, [isPipelineEditor, location.pathname]);
+  const editorPath = isPipelineEditor ? location.pathname : lastEditorPath;
 
   return (
     <div className={`app-layout nav-${navPosition}`}>
@@ -137,12 +147,17 @@ export function App() {
           <div className="settings-keepalive" hidden={!isSettings}>
             <SettingsPage />
           </div>
+          {/* 编排页常驻挂载：切换菜单不卸载，新增/编辑内容保留（仅内存，不持久化） */}
+          <div className="pipeline-editor-keepalive" hidden={!isPipelineEditor}>
+            <PipelineEditorPage path={editorPath} active={isPipelineEditor} />
+          </div>
           <Routes>
             <Route path="/" element={<Navigate to="/agent" replace />} />
             <Route path="/modules" element={<ModulesPage />} />
             <Route path="/pipelines" element={<PipelinesPage />} />
-            <Route path="/pipelines/new" element={<PipelineEditorPage />} />
-            <Route path="/pipelines/:id/edit" element={<PipelineEditorPage />} />
+            {/* /pipelines/new 与 /pipelines/:id/edit 由常驻容器渲染，这里仅占位以匹配路由 */}
+            <Route path="/pipelines/new" element={null} />
+            <Route path="/pipelines/:id/edit" element={null} />
             <Route path="/pipelines/:id/runs/:runId" element={<PipelineRunPage />} />
             <Route path="/tools" element={<ToolsPage />} />
             {/* /settings 由常驻容器渲染，这里仅占位以匹配路由 */}

@@ -13,6 +13,7 @@ import { ToolBatchService } from './services/tool.batch.js';
 import { SettingsService } from './services/settings.service.js';
 import { PipelineService } from './services/pipeline.service.js';
 import { PipelineRunService } from './services/pipeline.run.service.js';
+import { PipelinePreviewService } from './services/pipeline.preview.service.js';
 import { PipelineStepKindRegistry } from './pipeline/kinds/registry.js';
 import { createScriptKindHandler } from './pipeline/kinds/script.kind.js';
 import { PipelineScriptRunner } from './engine/pipeline.script.runner.js';
@@ -96,6 +97,15 @@ async function main(): Promise<void> {
     kinds: pipelineKinds,
     logRoot: pipelineLogRoot,
   });
+  // 预执行：执行未保存的草稿，不落库、不产生执行记录（复用同一执行闸门）
+  const pipelinePreview = new PipelinePreviewService({
+    settings: settingsService,
+    tools: toolService,
+    executor: toolExecutor,
+    runner: pipelineScriptRunner,
+    gate: toolGate,
+    kinds: pipelineKinds,
+  });
 
   // 智能体：探测 → 选项 → 会话
   const agentDetector = new AgentDetector();
@@ -139,7 +149,7 @@ async function main(): Promise<void> {
   // 路由
   registerModuleRoutes(app, moduleService, processManager);
   registerToolRoutes(app, toolService, toolExecutor, toolBatch);
-  registerPipelineRoutes(app, pipelineService, pipelineRuns);
+  registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview);
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
   registerPickerRoutes(app, platform);
   registerAgentRoutes(app, agentService, agentHistory, store);

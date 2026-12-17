@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { JavaEntryKind, RuntimeKind, Step } from '@workbench/shared';
 import { useI18n } from '../i18n';
 import { PathPickerInput } from './PathPickerInput';
@@ -20,6 +21,7 @@ export function PipelineEditor({
   onChange,
   onRemove,
   onAdd,
+  actions,
 }: {
   title: string;
   hint: string;
@@ -27,6 +29,8 @@ export function PipelineEditor({
   onChange: (patch: Partial<Step>, idx: number) => void;
   onRemove: (idx: number) => void;
   onAdd: () => void;
+  /** 标题右侧的附加操作（如预执行） */
+  actions?: ReactNode;
 }) {
   const { t } = useI18n();
 
@@ -50,9 +54,12 @@ export function PipelineEditor({
           <span className="form-section-title">{title}</span>
           <span className="form-section-hint">{hint}</span>
         </div>
-        <button className="btn secondary small" type="button" onClick={onAdd}>
-          <IconPlus size={14} /> {t('pipeline.addStep')}
-        </button>
+        <div className="form-section-actions">
+          {actions}
+          <button className="btn secondary small" type="button" onClick={onAdd}>
+            <IconPlus size={14} /> {t('pipeline.addStep')}
+          </button>
+        </div>
       </div>
 
       {steps.map((s, i) => {

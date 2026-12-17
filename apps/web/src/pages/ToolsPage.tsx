@@ -1,11 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Settings, Tool, ToolParam, ToolType, RiskLevel, Step, ToolBatchItem } from '@workbench/shared';
+import type {
+  Settings,
+  Tool,
+  ToolParam,
+  ToolType,
+  RiskLevel,
+  Step,
+  ToolBatchItem,
+  PipelineStep,
+  PreviewResult,
+} from '@workbench/shared';
 import { api } from '../api/client';
 import { useSearch } from '../api/useSearch';
 import { useToolRunning } from '../api/useToolRunning';
 import { useToolBatch } from '../api/useToolBatch';
 import { PathPickerInput } from '../components/PathPickerInput';
 import { PipelineEditor } from '../components/PipelineEditor';
+import { PreviewResultModal } from '../components/PreviewResultModal';
 import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { ParamEditor } from '../components/runtime/ParamEditor';
@@ -1375,6 +1386,11 @@ function ToolForm({
   const [locked, setLocked] = useState(Boolean(initial?.runtimeOverride?.locked));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // 预执行（草稿执行，不落库、不产生执行记录）
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewRunning, setPreviewRunning] = useState(false);
+  const [previewResult, setPreviewResult] = useState<PreviewResult | null>(null);
+  const [previewError, setPreviewError] = useState<string | undefined>(undefined);
 
   // 记录上次「自动填充」的名称：若用户未改动，切换来源时跟随更新；改过则不再覆盖
   const autoNameRef = useRef<string | null>(null);
@@ -1405,6 +1421,34 @@ function ToolForm({
     if (!description.trim() || description === lastAutoDescRef.current) {
       setDescription(value);
       lastAutoDescRef.current = value;
+    }
+  };
+
+  /** 预执行当前草稿的启动脚本（仅命令类型工具） */
+  const runPreview = async () => {
+    const filled = startSteps.filter((s) => s.command.trim());
+    if (filled.length === 0) {
+      setError(t('pipelines.previewNoScripts'));
+      return;
+    }
+    const previewSteps: PipelineStep[] = filled.map((s, i) => ({
+      id: `preview-step-${i}`,
+      name: s.name || `${i + 1}`,
+      kind: 'script',
+      mode: 'serial',
+      scripts: [{ id: `preview-script-${i}`, source: 'inline', label: s.name || `${i + 1}`, step: s }],
+    }));
+    setPreviewOpen(true);
+    setPreviewRunning(true);
+    setPreviewResult(null);
+    setPreviewError(undefined);
+    try {
+      const res = await api.post<PreviewResult>('/api/pipelines/preview', { steps: previewSteps }, { noRetry: true });
+      setPreviewResult(res);
+    } catch (e) {
+      setPreviewError((e as Error).message);
+    } finally {
+      setPreviewRunning(false);
     }
   };
 
@@ -1559,6 +1603,16 @@ function ToolForm({
                 onChange={updateStep}
                 onRemove={removeStep}
                 onAdd={() => setStartSteps((st) => [...st, { ...EMPTY_STEP }])}
+                actions={
+                  <button
+                    className="btn secondary small"
+                    type="button"
+                    onClick={() => void runPreview()}
+                    disabled={previewRunning}
+                  >
+                    <IconPlay size={14} /> {t('pipelines.previewRun')}
+                  </button>
+                }
               />
               <details className="form-section advanced-settings">
                 <summary className="advanced-summary">
@@ -1680,6 +1734,15 @@ function ToolForm({
           <button className="btn secondary" onClick={onClose}>{t('common.cancel')}</button>
           <button className="btn" onClick={save} disabled={saving}>{saving ? t('common.saving') : t('common.save')}</button>
         </div>
+
+        {previewOpen && (
+          <PreviewResultModal
+            result={previewResult}
+            running={previewRunning}
+            error={previewError}
+            onClose={() => setPreviewOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

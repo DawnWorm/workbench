@@ -276,6 +276,32 @@ export interface PipelineRequiredParam {
   param: ToolParam;
 }
 
+/** 预执行：单个脚本结果（草稿执行，不落库） */
+export interface PreviewScriptResult {
+  scriptId: string;
+  label: string;
+  status: 'succeeded' | 'failed' | 'skipped';
+  exitCode?: number | null;
+  /** sys: 协议串 */
+  error?: string;
+  log: string;
+  durationMs: number;
+}
+
+/** 预执行：单个步骤结果 */
+export interface PreviewStepResult {
+  stepId: string;
+  name: string;
+  status: 'succeeded' | 'failed';
+  scripts: PreviewScriptResult[];
+}
+
+/** 预执行整体结果 */
+export interface PreviewResult {
+  ok: boolean;
+  steps: PreviewStepResult[];
+}
+
 /** 可用步骤类型描述（前端仅展示已注册类型） */
 export interface PipelineStepKindInfo {
   kind: string;

@@ -12,7 +12,6 @@ import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import { PipelineTransferModal } from '../components/PipelineTransferModal';
 import { PipelineParamModal } from '../components/runtime/PipelineParamModal';
-import { MarkdownBlock } from '../components/agent/MarkdownBlock';
 import { useI18n } from '../i18n';
 import {
   IconPipelines,
@@ -42,9 +41,16 @@ function hasMissingTool(p: PipelineDef): boolean {
   return p.steps.some((s) => s.scripts.some((sc) => sc.source === 'tool' && sc.available === false));
 }
 
-/** 列表展示用描述：去掉自动同步的步骤标记块，保留用户自写内容 */
-function excerptDesc(desc: string): string {
-  return desc.replace(/<!--\s*wb:steps:start\s*-->[\s\S]*?<!--\s*wb:steps:end\s*-->/g, '').trim();
+/** 列表/卡片展示用描述：仅展示步骤名称（如「1. 更新代码，2. 编译前端」）；无步骤时回退为用户描述文本 */
+function displayDesc(desc: string): string {
+  const block = /<!--\s*wb:steps:start\s*-->([\s\S]*?)<!--\s*wb:steps:end\s*-->/.exec(desc);
+  if (block) {
+    const names = [...block[1].matchAll(/^###\s*(\d+)\.\s*(.+)$/gm)]
+      .map((m) => ({ no: m[1], name: m[2].trim() }))
+      .filter((x) => x.name && x.name !== '—');
+    if (names.length > 0) return names.map((x) => `${x.no}. ${x.name}`).join('，');
+  }
+  return desc.replace(/<!--\s*wb:steps:(start|end)\s*-->/g, '').trim();
 }
 
 export function PipelinesPage() {
@@ -347,21 +353,6 @@ export function PipelinesPage() {
     </div>
   );
 
-  // 列表行：内联更多菜单（避免与执行按钮重叠）
-  const rowMoreMenu = (p: PipelineDef) => (
-    <span className="menu-anchor" onClick={(e) => e.stopPropagation()}>
-      <button
-        className={`card-tool ${cardMenuFor === p.id ? 'active' : ''}`}
-        onClick={() => setCardMenuFor((v) => (v === p.id ? null : p.id))}
-        title={tr('common.more')}
-        aria-expanded={cardMenuFor === p.id}
-      >
-        <IconMore size={15} />
-      </button>
-      {cardMenuFor === p.id && menuItems(p)}
-    </span>
-  );
-
   const renderCard = (p: PipelineDef, groupKey = '') => {
     const dp = itemProps(p.id, groupKey);
     const selected = batchSel.has(p.id);
@@ -408,15 +399,10 @@ export function PipelinesPage() {
           <span className="card-title">{p.name}</span>
         </div>
         <div className="card-desc md-clamp">
-          {excerptDesc(p.description) ? <MarkdownBlock text={excerptDesc(p.description)} /> : tr('common.noDescription')}
+          {displayDesc(p.description) || tr('common.noDescription')}
         </div>
         <div className="card-foot">
           <span className="card-meta">
-            {p.category && (
-              <span className="cat-chip" title={p.category}>
-                <IconTag size={11} />{p.category}
-              </span>
-            )}
             {riskBadge(p)}
             {p.favorite && (
               <span className="flag flag-fav" title={tr('common.favorite')}>
@@ -483,17 +469,12 @@ export function PipelinesPage() {
         <div className="list-main">
           <div className="list-name">
             {p.name}
-            {p.category && (
-              <span className="cat-chip" title={p.category}>
-                <IconTag size={11} />{p.category}
-              </span>
-            )}
             {riskBadge(p)}
             {p.favorite && <IconStar size={13} className="inline-star" />}
             {missing && <span className="flag flag-risk risk-high">{tr('pipelines.toolMissingWarn')}</span>}
           </div>
           <div className="list-desc md-clamp">
-            {excerptDesc(p.description) ? <MarkdownBlock text={excerptDesc(p.description)} /> : tr('common.noDescription')}
+            {displayDesc(p.description) || tr('common.noDescription')}
           </div>
         </div>
         <div className="list-actions" onClick={(e) => e.stopPropagation()}>
@@ -504,7 +485,26 @@ export function PipelinesPage() {
           >
             <IconPlay size={14} /> {tr('pipelines.runAction')}
           </button>
-          {!batchMode && !sortMode && rowMoreMenu(p)}
+          {!batchMode && !sortMode && (
+            <span className="list-tools">
+              <button
+                className={`card-tool pin ${p.pinned ? 'active' : ''}`}
+                onClick={() => void togglePin(p)}
+                title={p.pinned ? tr('common.unpin') : tr('common.pin')}
+              >
+                <IconPin size={15} />
+              </button>
+              <button className="card-tool" onClick={() => void handleCopy(p)} title={tr('common.copy')}>
+                <IconCopy size={15} />
+              </button>
+              <button className="card-tool" onClick={() => navigate(`/pipelines/${p.id}/edit`)} title={tr('common.edit')}>
+                <IconEdit size={15} />
+              </button>
+              <button className="card-tool danger" onClick={() => void handleDelete(p)} title={tr('common.delete')}>
+                <IconTrash size={15} />
+              </button>
+            </span>
+          )}
         </div>
       </div>
     );

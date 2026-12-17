@@ -4845,14 +4845,20 @@ details.agent-block.is-open > summary.agent-block-head::after {
   min-width: 0;
 }
 
+/* 资源面板：视口内吸顶（页面滚动时仍可直接拖拽），默认折叠 */
+.editor-layout.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .editor-aside {
   position: sticky;
-  top: 8px;
+  top: 36px;
+  align-self: start;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - 140px);
-  overflow-y: auto;
+  max-height: calc(100vh - 160px);
+  overflow: hidden;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: 13px;
@@ -4865,7 +4871,7 @@ details.agent-block.is-open > summary.agent-block-head::after {
   }
   .editor-aside {
     position: static;
-    max-height: 340px;
+    max-height: none;
   }
 }
 
@@ -4981,6 +4987,121 @@ details.agent-block.is-open > summary.agent-block-head::after {
 
 .step-field-full {
   grid-column: 1 / -1;
+}
+
+/* 资源面板：面板头 / 主体 / 多选 / 悬浮展开按钮 */
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-head .mode-switch {
+  flex: 1;
+}
+
+.panel-multi-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.panel-multi-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.panel-multi-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.panel-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.panel-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--primary);
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  cursor: grab;
+}
+
+.panel-selection-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.panel-check {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.tool-panel-item.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+.panel-fab {
+  position: fixed;
+  right: 14px;
+  top: 42%;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.panel-fab span {
+  writing-mode: vertical-rl;
+  letter-spacing: 2px;
+}
+
+.panel-fab:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-soft);
 }
 
 /* 右侧工具面板 */
@@ -5279,7 +5400,14 @@ details.agent-block.is-open > summary.agent-block-head::after {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+}
+
+.group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
   padding: 6px 2px;
   border: none;
   background: transparent;
@@ -5288,11 +5416,11 @@ details.agent-block.is-open > summary.agent-block-head::after {
   cursor: pointer;
 }
 
-.tool-panel-group-head:hover {
+.group-toggle:hover {
   color: var(--text-secondary);
 }
 
-.tool-panel-group-head .group-count {
+.group-toggle .group-count {
   margin-left: auto;
   font-size: 11px;
   color: var(--text-tertiary);
@@ -5316,12 +5444,228 @@ details.agent-block.is-open > summary.agent-block-head::after {
   overflow-wrap: anywhere;
 }
 
-/* 列表描述：渲染 Markdown 并限制高度（多行截断） */
+/* 列表/卡片描述：渲染 Markdown 并限制高度（多行截断） */
 .md-clamp {
-  max-height: 3.4em;
+  max-height: 4.8em;
   overflow: hidden;
 }
 
 .md-clamp .md-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.md-clamp .md-body h1,
+.md-clamp .md-body h2,
+.md-clamp .md-body h3 {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  margin: 0 0 2px;
+}
+
+.md-clamp .md-body p,
+.md-clamp .md-body ul,
+.md-clamp .md-body ol {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.md-clamp .md-body li {
+  margin: 0;
+}
+
+/* 列表行的描述：允许换行并按两行截断（Markdown 为块级内容，不能 nowrap） */
+.list-desc.md-clamp {
+  white-space: normal;
+  text-overflow: clip;
+  max-height: 3.2em;
+}
+
+/* 工具面板项：按工具类型显示各自图标 */
+.tool-panel-item > img {
+  flex-shrink: 0;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.tool-panel-item > svg {
+  flex-shrink: 0;
+}
+
+/* 引用工具：只读详情（展开后仅查看，不可编辑） */
+.tool-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.tool-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tool-detail-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tool-detail-cat {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+}
+
+.tool-detail-readonly {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.tool-detail-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.tool-detail-desc .md-body {
+  margin: 0;
+}
+
+.tool-detail-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-detail-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.tool-detail-field code {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 编排页常驻挂载：切换菜单只隐藏不卸载，保留已填内容 */
+.pipeline-editor-keepalive[hidden] {
+  display: none;
+}
+
+/* 预执行：标题右侧操作区 + 结果弹窗 */
+.form-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview-modal {
+  width: min(820px, 92vw);
+  max-height: 86vh;
+}
+
+.preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  overflow-y: auto;
+}
+
+.preview-running {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.preview-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+
+.preview-step-head,
+.preview-script-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.preview-step-name,
+.preview-script-label {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.preview-script {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+
+.preview-status {
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.preview-status.succeeded {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.preview-status.failed {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.preview-status.skipped {
+  color: var(--text-tertiary);
+}
+
+.preview-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.preview-log {
+  max-height: 220px;
   margin: 0;
 }

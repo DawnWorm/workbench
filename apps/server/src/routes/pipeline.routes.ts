@@ -1,21 +1,32 @@
 import type { FastifyInstance } from 'fastify';
+import type { PipelineStep } from '@workbench/shared';
 import type { PipelineService, PipelineInput } from '../services/pipeline.service.js';
 import type { PipelineRunService } from '../services/pipeline.run.service.js';
+import type { PipelinePreviewService } from '../services/pipeline.preview.service.js';
+import { ValidationError } from '../errors.js';
 
 /**
- * 流水线路由（A1-A14）。仅做参数转换与委托（对齐 registerToolRoutes）。
- * 注意：`step-kinds` 与 `runs/*` 必须先于 `:id` 注册，避免被 `:id` 吞掉。
+ * 流水线路由（A1-A15）。仅做参数转换与委托（对齐 registerToolRoutes）。
+ * 注意：`step-kinds`、`preview` 与 `runs/*` 必须先于 `:id` 注册，避免被 `:id` 吞掉。
  */
 export function registerPipelineRoutes(
   app: FastifyInstance,
   pipelineService: PipelineService,
   pipelineRunService: PipelineRunService,
+  previewService: PipelinePreviewService,
 ): void {
   // A1 列表
   app.get('/api/pipelines', async () => pipelineService.list());
 
   // A2 可用步骤类型
   app.get('/api/pipelines/step-kinds', async () => pipelineService.stepKinds());
+
+  // A15 预执行草稿（不落库、不产生执行记录，同步返回结果）
+  app.post<{ Body: { steps?: PipelineStep[] } }>('/api/pipelines/preview', async (req) => {
+    const steps = Array.isArray(req.body?.steps) ? req.body.steps.slice(0, 50) : [];
+    if (steps.length === 0) throw new ValidationError('sys:pipelineNoSteps');
+    return previewService.run(steps);
+  });
 
   // A12 历史执行记录列表（静态 runs 段，先于 :id）
   app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(
