@@ -1,0 +1,604 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type {
+  Note,
+  NoteExecConfig,
+  NoteExecEvent,
+  NoteExecUnitState,
+} from '@workbench/shared';
+import type { Store, NoteExecUnitRunRow } from '../store/store.js';
+import type { NoteService } from './note.service.js';
+import type { NoteKernelService } from './note.kernel.service.js';
+import type { SettingsService } from './settings.service.js';
+import type { PipelineScriptRunner } from '../engine/pipeline.script.runner.js';
+import type { PipelineService } from './pipeline.service.js';
+import type { PipelineRunService } from './pipeline.run.service.js';
+import type { ToolService } from './tool.service.js';
+import type { ToolExecutor } from './tool.executor.js';
+import type { ToolRunRegistry } from './tool.run.registry.js';
+import { NotFoundError } from '../errors.js';
+import { NoteExecService, type NoteExecRuntimeConfig } from './note.exec.service.js';
+
+const DEFAULT_CONFIG: NoteExecRuntimeConfig = {
+  kernelIdleMs: 60000,
+  kernelMax: 4,
+  codeTimeoutMs: 1000,
+  shellTimeoutMs: 1000,
+  toolStartGraceMs: 50,
+  outputLimitBytes: 1024,
+  defaultOnFail: 'abort',
+  logRetentionDays: 30,
+};
+
+function codeUnit(id: string, language = 'python'): string {
+  return [
+    `<!-- wb-exec id=${id} condition=platform:any lang=${language} -->`,
+    `\`\`\`${language}`,
+    `print('${id}')`,
+    '```',
+  ].join('\n');
+}
+
+interface HarnessOptions {
+  body: string;
+  executable?: boolean;
+  config?: Partial<NoteExecRuntimeConfig>;
+  noteConfig?: NoteExecConfig;
+  /** 模拟执行日志写入失败（不阻断执行） */
+  persistFails?: boolean;
+  kernelRun?: (
+    noteId: string,
+    language: string,
+    code: string,
+    opts: { onLog?: (chunk: string) => void },
+  ) => Promise<{
+    ok: boolean;
+    exitCode: number | null;
+    output: string;
+    error?: string;
+  }>;
+  runnerRun?: () => Promise<{ ok: boolean; exitCode: number | null; error?: string }>;
+  toolsGet?: (id: string) => unknown;
+  executorExecute?: (
+    tool: unknown,
+    input?: { args?: Record<string, unknown> },
+  ) => Promise<{ ok: boolean; message: string; runId?: string }>;
+  toolRunGet?: (runId: string) => unknown;
+  pipelinesGet?: (id: string) => unknown;
+  pipelinesRequiredParams?: (id: string) => unknown[];
+}
+
+interface Harness {
+  service: NoteExecService;
+  events: NoteExecEvent[];
+  ended: Promise<void>;
+  kernelCalls: Array<{ noteId: string; language: string; code: string }>;
+  executorCalls: Array<{ toolId: string; args?: Record<string, unknown> }>;
+  pipelineStarts: Array<{ pipelineId: string; args?: Record<string, string> }>;
+  disposed: string[];
+  unitRows: NoteExecUnitRunRow[];
+  sessionId: string;
+  snapshotUnits: () => NoteExecUnitState[] | undefined;
+}
+
+function createHarness(options: HarnessOptions): Harness {
+  const events: NoteExecEvent[] = [];
+  const kernelCalls: Array<{ noteId: string; language: string; code: string }> = [];
+  const executorCalls: Array<{ toolId: string; args?: Record<string, unknown> }> = [];
+  const pipelineStarts: Array<{ pipelineId: string; args?: Record<string, string> }> = [];
+  const disposed: string[] = [];
+  const unitRows: NoteExecUnitRunRow[] = [];
+  let endResolve: () => void = () => undefined;
+  const ended = new Promise<void>((resolve) => {
+    endResolve = resolve;
+  });
+
+  const note: Note = {
+    id: 'note1',
+    name: 'Test note',
+    description: '',
+    body: options.body,
+    executable: options.executable ?? true,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+
+  const kernel = {
+    run: async (
+      noteId: string,
+      language: string,
+      code: string,
+      opts: { onLog?: (chunk: string) => void },
+    ) => {
+      kernelCalls.push({ noteId, language, code });
+      if (options.kernelRun) return options.kernelRun(noteId, language, code, opts);
+      return { ok: true, exitCode: 0, output: '' };
+    },
+    dispose: (noteId: string) => disposed.push(noteId),
+  } as unknown as NoteKernelService;
+
+  const runner = {
+    run: async () => {
+      if (options.runnerRun) return options.runnerRun();
+      return { ok: true, exitCode: 0 };
+    },
+  } as unknown as PipelineScriptRunner;
+
+  const pipelineRunsEmitter = new EventEmitter();
+  const pipelineRuns = Object.assign(pipelineRunsEmitter, {
+    start: async (pipelineId: string, args?: Record<string, string>) => {
+      pipelineStarts.push({ pipelineId, args });
+      // 延迟到监听器挂载后再发终态，模拟真实异步运行
+      setImmediate(() => pipelineRunsEmitter.emit('progress', { runId: 'pr1', status: 'succeeded' }));
+      return { runId: 'pr1' };
+    },
+    cancel: () => undefined,
+  }) as unknown as PipelineRunService;
+
+  const pipelines = {
+    get: (id: string) => {
+      if (options.pipelinesGet) return options.pipelinesGet(id);
+      return { id, name: id, steps: [] };
+    },
+    requiredParams: (id: string) => {
+      if (options.pipelinesRequiredParams) return options.pipelinesRequiredParams(id);
+      return [];
+    },
+  } as unknown as PipelineService;
+
+  const store = {
+    createExecRun: () => {
+      if (options.persistFails) throw new Error('db down');
+    },
+    updateExecRun: () => {
+      if (options.persistFails) throw new Error('db down');
+    },
+    createExecUnitRun: (row: NoteExecUnitRunRow) => {
+      if (options.persistFails) throw new Error('db down');
+      unitRows.push(row);
+    },
+    getExecRun: () => undefined,
+  } as unknown as Store;
+
+  const service = new NoteExecService({
+    store,
+    notes: {
+      getExecTarget: () => ({ note, config: options.noteConfig }),
+    } as unknown as NoteService,
+    kernel,
+    runner,
+    pipelines,
+    pipelineRuns,
+    tools: {
+      get: (id: string) => {
+        if (options.toolsGet) return options.toolsGet(id);
+        // 默认命令工具：首步为常驻（background + lifecycle 缺省 daemon）
+        return {
+          id,
+          name: id,
+          command: {
+            params: [],
+            start: {
+              steps: [{ name: 'start', type: 'inline', command: 'echo hi', display: 'background' }],
+            },
+          },
+        };
+      },
+    } as unknown as ToolService,
+    executor: {
+      execute: async (tool: unknown, input?: { args?: Record<string, unknown> }) => {
+        executorCalls.push({
+          toolId: (tool as { id?: string } | undefined)?.id ?? '',
+          args: input?.args,
+        });
+        if (options.executorExecute) return options.executorExecute(tool, input);
+        return { ok: true, message: 'sys:launched' };
+      },
+    } as unknown as ToolExecutor,
+    toolRuns: {
+      get: (runId: string) => (options.toolRunGet ? options.toolRunGet(runId) : undefined),
+    } as unknown as ToolRunRegistry,
+    settings: { get: () => ({}) } as unknown as SettingsService,
+    config: { ...DEFAULT_CONFIG, ...options.config },
+  });
+
+  let sessionId = '';
+  const snapshotUnits = () => {
+    try {
+      return service.snapshot('note1', sessionId).units;
+    } catch {
+      return undefined;
+    }
+  };
+
+  service.on('progress', (event: NoteExecEvent) => {
+    events.push(event);
+    if (event.type === 'session.end') endResolve();
+  });
+
+  return {
+    service,
+    events,
+    ended,
+    kernelCalls,
+    executorCalls,
+    pipelineStarts,
+    disposed,
+    unitRows,
+    get sessionId() {
+      return sessionId;
+    },
+    set sessionId(value: string) {
+      sessionId = value;
+    },
+    snapshotUnits,
+  } as Harness & { sessionId: string };
+}
+
+async function startAndWait(harness: Harness, input = {}): Promise<void> {
+  const { sessionId } = await harness.service.start('note1', input);
+  harness.sessionId = sessionId;
+  await harness.ended;
+}
+
+// 不可执行拒绝
+{
+  const harness = createHarness({ body: codeUnit('u1'), executable: false });
+  await assert.rejects(
+    () => harness.service.start('note1'),
+    (error: Error) => error.message === 'sys:noteExecNotExecutable',
+  );
+}
+
+// 无执行单元
+{
+  const harness = createHarness({ body: 'plain text only' });
+  await assert.rejects(
+    () => harness.service.start('note1'),
+    (error: Error) => error.message === 'sys:noteExecNoUnits',
+  );
+}
+
+// 整篇执行：按正文顺序串行，事件序列完整
+{
+  const harness = createHarness({ body: `${codeUnit('u1')}\n\n${codeUnit('u2')}` });
+  await startAndWait(harness);
+  assert.deepEqual(
+    harness.kernelCalls.map((call) => call.code),
+    ["print('u1')", "print('u2')"],
+  );
+  const types = harness.events.map((event) =>
+    event.type === 'unit.start' || event.type === 'unit.end'
+      ? `${event.type}:${event.unitId}:${event.type === 'unit.end' ? event.status : ''}`
+      : event.type,
+  );
+  assert.deepEqual(types, [
+    'unit.start:u1:',
+    'unit.end:u1:done',
+    'unit.start:u2:',
+    'unit.end:u2:done',
+    'session.end',
+  ]);
+  assert.equal(harness.unitRows.length, 2);
+}
+
+// abort：首个失败后跳过后续；continue：后续继续执行
+{
+  const failing = (code: string) =>
+    code.includes('u1')
+      ? Promise.resolve({ ok: false, exitCode: 1, output: '', error: 'boom' })
+      : Promise.resolve({ ok: true, exitCode: 0, output: '' });
+
+  const abortHarness = createHarness({
+    body: `${codeUnit('u1')}\n\n${codeUnit('u2')}`,
+    kernelRun: (_note, _lang, code) => failing(code),
+  });
+  await startAndWait(abortHarness);
+  assert.equal(abortHarness.kernelCalls.length, 1);
+  const abortEnd = abortHarness.events.at(-1);
+  assert.equal(abortEnd?.type === 'session.end' ? abortEnd.status : '', 'failed');
+
+  const continueHarness = createHarness({
+    body: `${codeUnit('u1')}\n\n${codeUnit('u2')}`,
+    kernelRun: (_note, _lang, code) => failing(code),
+  });
+  await startAndWait(continueHarness, { onFail: 'continue' });
+  assert.equal(continueHarness.kernelCalls.length, 2);
+}
+
+// 并发忙：运行中再次 start 抛 noteExecBusy
+{
+  let release: (value: { ok: boolean; exitCode: number; output: string }) => void = () => undefined;
+  const pending = new Promise<{ ok: boolean; exitCode: number; output: string }>((resolve) => {
+    release = resolve;
+  });
+  const harness = createHarness({
+    body: codeUnit('u1'),
+    kernelRun: () => pending,
+  });
+  const { sessionId } = await harness.service.start('note1');
+  harness.sessionId = sessionId;
+  await assert.rejects(
+    () => harness.service.start('note1'),
+    (error: Error) => error.message === 'sys:noteExecBusy',
+  );
+  release({ ok: true, exitCode: 0, output: '' });
+  await harness.ended;
+}
+
+// 取消：内核被回收，会话状态为 cancelled
+{
+  let release: (value: { ok: boolean; exitCode: number; output: string }) => void = () => undefined;
+  const pending = new Promise<{ ok: boolean; exitCode: number; output: string }>((resolve) => {
+    release = resolve;
+  });
+  const harness = createHarness({ body: codeUnit('u1'), kernelRun: () => pending });
+  const { sessionId } = await harness.service.start('note1');
+  harness.sessionId = sessionId;
+  const result = harness.service.cancel('note1', sessionId);
+  assert.equal(result.ok, true);
+  assert.deepEqual(harness.disposed, ['note1']);
+  release({ ok: true, exitCode: 0, output: '' });
+  await harness.ended;
+  const end = harness.events.at(-1);
+  assert.equal(end?.type === 'session.end' ? end.status : '', 'cancelled');
+}
+
+// 输出截断：按 UTF-8 上限截断并标记 truncated
+{
+  const harness = createHarness({
+    body: codeUnit('u1'),
+    config: { outputLimitBytes: 8 },
+    kernelRun: async (_note, _lang, _code, opts) => {
+      opts.onLog?.('hello');
+      opts.onLog?.('world!!');
+      return { ok: true, exitCode: 0, output: '' };
+    },
+  });
+  await startAndWait(harness);
+  const logs = harness.events
+    .filter((event) => event.type === 'unit.log')
+    .map((event) => (event.type === 'unit.log' ? event.chunk : ''))
+    .join('');
+  assert.equal(logs, 'hellowor');
+  assert.equal(harness.unitRows[0]?.truncated, true);
+  assert.equal(harness.unitRows[0]?.output, 'hellowor');
+}
+
+// 实体缺失 → 单元跳过
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:missing -->',
+    '### Missing tool',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    toolsGet: () => {
+      throw new NotFoundError('sys:toolNotFound');
+    },
+  });
+  await startAndWait(harness);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'skipped');
+  assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:noteExecEntityMissing');
+}
+
+// 日志写入失败不阻断执行（仅历史缺失）
+{
+  const harness = createHarness({ body: codeUnit('u1'), persistFails: true });
+  await startAndWait(harness);
+  const end = harness.events.at(-1);
+  assert.equal(end?.type, 'session.end');
+  assert.equal(end?.type === 'session.end' ? end.status : '', 'done');
+  assert.equal(harness.unitRows.length, 0);
+}
+
+// 工具单元：常驻进程在启动观察窗内持续存活 → 启动成功
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    executorExecute: async () => ({ ok: true, message: 'sys:launched', runId: 'r1' }),
+    toolRunGet: () => ({ status: 'running', outputTail: '', exitCode: null }),
+  });
+  await startAndWait(harness);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'done');
+  const sessionEnd = harness.events.at(-1);
+  assert.equal(sessionEnd?.type === 'session.end' ? sessionEnd.status : '', 'done');
+}
+
+// 工具单元：execute 明确失败（如启动失败）→ 单元失败并回传原因
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    executorExecute: async () => ({ ok: false, message: 'sys:startFailed' }),
+  });
+  await startAndWait(harness);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'failed');
+  assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:startFailed');
+}
+
+// 工具单元：常驻进程启动后退出非零（如 daemon 已运行）→ 如实判失败，不伪装成功
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    executorExecute: async () => ({ ok: true, message: 'sys:launched', runId: 'r1' }),
+    toolRunGet: () => ({ status: 'failed', exitCode: 1, error: 'sys:scriptExited', outputTail: 'boom' }),
+  });
+  await startAndWait(harness);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'failed');
+  assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:scriptExited');
+  assert.equal(end?.type === 'unit.end' ? end.exitCode : undefined, 1);
+}
+
+// 工具单元：once 步骤等待真实退出，超时则如实判超时
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 一次性脚本',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    config: { shellTimeoutMs: 80 },
+    toolsGet: (id) => ({
+      id,
+      name: id,
+      command: {
+        params: [],
+        start: { steps: [{ name: 'run', type: 'inline', command: 'echo hi', lifecycle: 'once' }] },
+      },
+    }),
+    executorExecute: async () => ({ ok: true, message: 'sys:launched', runId: 'r1' }),
+    toolRunGet: () => ({ status: 'running', outputTail: '', exitCode: null }),
+  });
+  await startAndWait(harness);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'failed');
+  assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:noteExecTimeout');
+}
+
+// 执行前参数：工具 / 流水线按单元归组，fixed 参数不收集
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+    '',
+    '<!-- wb-exec id=p1 condition=platform:any entity=pipeline:pipe1 -->',
+    '### 跑流水线',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    toolsGet: (id) => ({
+      id,
+      name: id,
+      command: {
+        params: [
+          { name: 'token', type: 'string', required: true, mode: 'user' },
+          { name: 'mode', type: 'enum', required: false, mode: 'fixed', value: 'x' },
+        ],
+        start: {
+          steps: [{ name: 'start', type: 'inline', command: 'echo hi', display: 'background' }],
+        },
+      },
+    }),
+    pipelinesRequiredParams: () => [
+      {
+        key: 's1.env',
+        scriptId: 's1',
+        stepId: 'st1',
+        stepName: '步骤',
+        scriptLabel: '脚本',
+        param: { name: 'env', type: 'string', required: true, mode: 'user' },
+      },
+    ],
+  });
+  const list = harness.service.requiredParams('note1');
+  assert.deepEqual(
+    list.map((p) => `${p.unitId}:${p.kind}:${p.key}`),
+    ['t1:tool:token', 'p1:pipeline:s1.env'],
+  );
+  assert.equal(list[0].param.name, 'token');
+  assert.equal(list[1].unitLabel, 'pipe1');
+}
+
+// 工具单元：整篇执行也带参数；分表参数覆盖统一参数
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    toolsGet: (id) => ({
+      id,
+      name: id,
+      command: {
+        params: [{ name: 'token', type: 'string', required: true, mode: 'user' }],
+        start: {
+          steps: [{ name: 'start', type: 'inline', command: 'echo hi', display: 'background' }],
+        },
+      },
+    }),
+  });
+  await startAndWait(harness, {
+    args: { unified: { token: 'u' }, perUnit: { t1: { token: 'p' } } },
+  });
+  assert.deepEqual(harness.executorCalls[0]?.args, { token: 'p' });
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'done');
+}
+
+// 流水线单元：统一参数展开为 `${scriptId}.${paramName}` 后传入 start
+{
+  const body = [
+    '<!-- wb-exec id=p1 condition=platform:any entity=pipeline:pipe1 -->',
+    '### 跑流水线',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    pipelinesGet: () => ({
+      id: 'pipe1',
+      name: 'pipe1',
+      steps: [{ id: 'st1', name: '步骤', scripts: [{ id: 's1', label: '脚本' }] }],
+    }),
+    pipelinesRequiredParams: () => [
+      {
+        key: 's1.env',
+        scriptId: 's1',
+        stepId: 'st1',
+        stepName: '步骤',
+        scriptLabel: '脚本',
+        param: { name: 'env', type: 'string', required: true, mode: 'user' },
+      },
+    ],
+  });
+  await startAndWait(harness, { args: { unified: { env: 'prod' } } });
+  assert.deepEqual(harness.pipelineStarts[0], {
+    pipelineId: 'pipe1',
+    args: { 's1.env': 'prod' },
+  });
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'done');
+}
+
+// 工具单元：必填参数缺失 → 跳过并提示（不调用执行器）
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 启动服务',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    toolsGet: (id) => ({
+      id,
+      name: id,
+      command: {
+        params: [{ name: 'token', type: 'string', required: true, mode: 'user' }],
+        start: {
+          steps: [{ name: 'start', type: 'inline', command: 'echo hi', display: 'background' }],
+        },
+      },
+    }),
+  });
+  await startAndWait(harness);
+  assert.equal(harness.executorCalls.length, 0);
+  const end = harness.events.find((event) => event.type === 'unit.end');
+  assert.equal(end?.type === 'unit.end' ? end.status : '', 'skipped');
+  assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:noteExecParamsRequired');
+}
+
+console.log('note.exec.service.test: OK');

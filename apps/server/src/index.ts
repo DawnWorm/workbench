@@ -25,14 +25,28 @@ import { AgentOptionsService } from './agents/options.js';
 import { SessionManager } from './agents/session/session.manager.js';
 import { ProcessManager } from './engine/process.manager.js';
 import { LocalSearchProvider } from './search/search.service.js';
+import { NoteFileService } from './services/note.file.service.js';
+import { NoteAssetService } from './services/note.asset.service.js';
+import { NotebookService } from './services/notebook.service.js';
+import { NoteService } from './services/note.service.js';
+import { NoteKernelService } from './services/note.kernel.service.js';
+import { NoteExecService } from './services/note.exec.service.js';
+import { createNoteExecOverride } from './services/note.exec.runtime.js';
 import { createPlatformAdapter } from './platform/index.js';
 import { registerModuleRoutes } from './routes/module.routes.js';
 import { registerToolRoutes } from './routes/tool.routes.js';
+import { registerNotebookRoutes } from './routes/notebook.routes.js';
+import { registerNoteRoutes } from './routes/note.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
 import { registerPipelineRoutes } from './routes/pipeline.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
-import type { ModuleStatus, PipelineRunProgress, ToolBatchProgress } from '@workbench/shared';
+import type {
+  ModuleStatus,
+  NoteExecEvent,
+  PipelineRunProgress,
+  ToolBatchProgress,
+} from '@workbench/shared';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -84,6 +98,13 @@ async function main(): Promise<void> {
   );
   const searchProvider = new LocalSearchProvider();
 
+  // 超级笔记：正文文件 + 图片资源 + 元数据（SQLite）
+  const notesRoot = path.join(config.dataDir, 'notes');
+  const noteFileService = new NoteFileService(notesRoot);
+  const noteAssetService = new NoteAssetService(notesRoot);
+  const notebookService = new NotebookService(store);
+  const noteService = new NoteService(store, noteFileService, noteAssetService);
+
   // 流水线：步骤类型注册表 + 等待退出执行器 + 服务 + 异步编排（复用同一 toolGate）
   const pipelineLogRoot = path.join(config.dataDir, 'logs', 'pipeline-runs');
   const pipelineKinds = new PipelineStepKindRegistry();
@@ -110,6 +131,30 @@ async function main(): Promise<void> {
     gate: toolGate,
     kinds: pipelineKinds,
   });
+
+  // 可执行笔记：共享内核 + 编排（复用工具/流水线执行链路）
+  const noteKernel = new NoteKernelService({ limits: config.noteExec });
+  const noteExec = new NoteExecService({
+    store,
+    notes: noteService,
+    kernel: noteKernel,
+    runner: pipelineScriptRunner,
+    pipelines: pipelineService,
+    pipelineRuns,
+    tools: toolService,
+    executor: toolExecutor,
+    toolRuns,
+    settings: settingsService,
+    config: config.noteExec,
+  });
+  noteService.setExecDisposer((noteId) => noteExec.disposeNote(noteId));
+  noteService.setLockResolver((language, interpreter) =>
+    createNoteExecOverride(language, settingsService.get(), interpreter),
+  );
+  // 启动清理一次过期执行日志，之后每 24 小时一次
+  noteExec.cleanupExpired();
+  const execLogCleanup = setInterval(() => noteExec.cleanupExpired(), 24 * 60 * 60 * 1000);
+  execLogCleanup.unref?.();
 
   // 智能体：探测 → 选项 → 会话
   const agentDetector = new AgentDetector();
@@ -153,6 +198,8 @@ async function main(): Promise<void> {
   // 路由
   registerModuleRoutes(app, moduleService, processManager);
   registerToolRoutes(app, toolService, toolExecutor, toolBatch, toolRuns);
+  registerNotebookRoutes(app, notebookService);
+  registerNoteRoutes(app, noteService, noteAssetService, notebookService, noteExec);
   registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview);
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
   registerPickerRoutes(app, platform);
@@ -191,10 +238,19 @@ async function main(): Promise<void> {
       };
       pipelineRuns.on('progress', onPipeline);
 
+      // 可执行笔记：单元/会话事件逐条推送，前端按 noteId + sessionId 过滤
+      const onNoteExec = (payload: NoteExecEvent) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'note.exec', payload }));
+        }
+      };
+      noteExec.on('progress', onNoteExec);
+
       socket.on('close', () => {
         processManager.off('status', onStatus);
         toolBatch.off('progress', onBatch);
         pipelineRuns.off('progress', onPipeline);
+        noteExec.off('progress', onNoteExec);
       });
     });
   });
@@ -204,6 +260,9 @@ async function main(): Promise<void> {
     app.log.info({ signal }, 'graceful shutdown');
     // 先终止所有智能体会话进程，避免留下僵尸
     agentSessions.cancelAll();
+    // 回收笔记执行内核与定时清理
+    clearInterval(execLogCleanup);
+    noteKernel.disposeAll();
     await app.close();
     store.close();
     process.exit(0);

@@ -1,5 +1,10 @@
 // 前后端共享的领域模型类型定义
 
+// 可执行笔记：执行域类型与解析器（前后端唯一实现）
+export * from './note-exec';
+
+import type { ExecLanguage } from './note-exec';
+
 /** 步骤来源类型 */
 export type StepType = 'script-file' | 'inline';
 
@@ -782,6 +787,157 @@ export interface AgentPerAgentSettings {
   cwd?: string;
 }
 
+// ---------- 超级笔记 ----------
+
+/** 笔记颜色键：可扩展，新增颜色只需追加常量 + 一条 CSS 类 */
+export type NoteColorKey =
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'teal'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'gray';
+
+export const NOTE_COLOR_KEYS: readonly NoteColorKey[] = [
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'teal',
+  'blue',
+  'purple',
+  'pink',
+  'gray',
+];
+
+/** 笔记本（独立实体） */
+export interface Notebook {
+  id: string;
+  name: string;
+  /** 颜色标识；undefined = 无标识 */
+  color?: NoteColorKey;
+  sortOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 笔记（含正文；正文由服务端从 .md 文件读入） */
+export interface Note {
+  id: string;
+  name: string;
+  description: string;
+  /** Markdown 正文；上限 524288 字符 */
+  body: string;
+  /** 只读标记：正文文件缺失时为 true（不落库） */
+  bodyMissing?: boolean;
+  color?: NoteColorKey;
+  favorite?: boolean;
+  pinned?: boolean;
+  /** 所属笔记本；undefined = 未归属 */
+  notebookId?: string;
+  sortOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+  /** 是否可执行（缺省视为 false）；执行入口显隐与服务端准入的唯一依据 */
+  executable?: boolean;
+  /** 执行配置（仅详情返回；列表摘要不含，避免列表响应膨胀） */
+  execConfig?: NoteExecConfig;
+}
+
+/** 列表用摘要（不含正文与执行配置） */
+export type NoteSummary = Omit<Note, 'body' | 'bodyMissing' | 'execConfig'>;
+
+/** 笔记级执行配置（存 SQLite `exec_config`，不写正文） */
+export interface NoteExecConfig {
+  /** 按语言各存一份锁定快照；locked=true 的语言执行时不再读系统默认 */
+  runtimeOverrides?: Partial<Record<ExecLanguage, ToolRuntimeOverride>>;
+  /** 按语言选择的解释器绝对路径（python/js）；未设置跟随系统默认 */
+  interpreters?: Partial<Record<ExecLanguage, string>>;
+  /** 笔记「高级」选中的 JDK 路径（绝对路径），优先于 runtimeOverrides.java */
+  javaHome?: string;
+  /** 执行时注入的环境变量 */
+  env?: Record<string, string>;
+  /** 启动参数 */
+  programArgs?: string[];
+  /** 工作目录（绝对路径）；省略默认笔记根目录 */
+  cwd?: string;
+  /** 单块超时覆盖；<=0 视为使用默认 */
+  timeoutMs?: number;
+  /** 保留字段（本期不消费） */
+  params?: ToolParam[];
+}
+
+/** 执行配置写入入参（PUT /api/notes/:id/exec/config） */
+export interface NoteExecConfigInput {
+  runtimeOverrides?: Partial<Record<ExecLanguage, ToolRuntimeOverride>>;
+  interpreters?: Partial<Record<ExecLanguage, string>>;
+  javaHome?: string;
+  env?: Record<string, string>;
+  programArgs?: string[];
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+/** 检索命中 */
+export interface NoteSearchHit {
+  note: NoteSummary;
+  matchedFields: Array<'name' | 'description' | 'body'>;
+  /** 正文命中片段；区间为片段内相对字符下标 [start, end) */
+  snippet?: { text: string; ranges: Array<[number, number]> };
+  score: number;
+}
+
+/** 导出/导入包 */
+export interface NoteTransferAsset {
+  filename: string;
+  mime: string;
+  size: number;
+  /** base64（不含 data: 前缀） */
+  dataBase64: string;
+}
+
+export interface NoteTransferPackage {
+  version: 1;
+  exportedAt: string;
+  notebooks: Notebook[];
+  notes: Note[];
+  assets: NoteTransferAsset[];
+}
+
+export interface NoteImportMetaResult {
+  importedNotes: number;
+  createdNotebooks: number;
+  /** 导出包中的笔记 id → 新笔记 id（阶段二上传资源时用） */
+  noteIdMap: Record<string, string>;
+}
+
+/** 输入形态（服务层对外） */
+export interface NotebookInput {
+  name: string;
+  color?: NoteColorKey | null;
+}
+
+export interface NoteInput {
+  name: string;
+  description?: string;
+  body?: string;
+  color?: NoteColorKey | null;
+  favorite?: boolean;
+  pinned?: boolean;
+  notebookId?: string | null;
+  executable?: boolean;
+}
+
+/** 笔记排序提交 */
+export interface NoteReorderPayload {
+  order: Record<string, number>;
+  /** 笔记本分组顺序（id 数组；未归属用 '' 表示，排最后） */
+  notebookOrder?: string[];
+}
+
 /** 智能体设置 */
 export interface AgentSettings {
   activeId?: AgentId | null;
@@ -864,3 +1020,5 @@ export interface AgentUsageSummary {
   commandFailures: number;
   fileChanges: number;
 }
+
+export type { ExecLanguage } from './note-exec';

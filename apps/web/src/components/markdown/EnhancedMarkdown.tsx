@@ -11,13 +11,20 @@ export interface EnhancedMarkdownProps {
   /** 嵌入卡片是否允许执行；默认 false */
   allowExecute?: boolean;
   className?: string;
+  /** 可选：渲染前重写 URL（如笔记图片 assets/ → /api/notes/assets/）；不传保持默认行为 */
+  resolveUrl?: (url: string) => string;
 }
 
 /**
  * 增强 Markdown 渲染：非嵌入内容与既有 `.md-body` 渲染一致；
  * `wb-tool` / `wb-pipeline` 围栏渲染为只读实体卡片。
  */
-export function EnhancedMarkdown({ text, allowExecute = false, className }: EnhancedMarkdownProps) {
+export function EnhancedMarkdown({
+  text,
+  allowExecute = false,
+  className,
+  resolveUrl,
+}: EnhancedMarkdownProps) {
   if (!text.trim()) return null;
 
   // 仅拦截 pre>code[class*=language-wb-*]；其余代码块统一带行号渲染，行内 code 不覆盖
@@ -41,7 +48,11 @@ export function EnhancedMarkdown({ text, allowExecute = false, className }: Enha
 
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={components}
+        urlTransform={resolveUrl ? (url) => resolveUrl(url) : undefined}
+      >
         {text}
       </ReactMarkdown>
     </div>

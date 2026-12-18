@@ -1,0 +1,158 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Note, NoteExecRequiredParam, NoteExecStartInput } from '@workbench/shared';
+import { notesApi } from '../../api/notes';
+import { translateSys, useI18n } from '../../i18n';
+import { useNoteExec } from '../../hooks/useNoteExec';
+import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
+import { IconClose, IconPin, IconStar } from '../Icons';
+import { NoteColorDot } from './NoteColorDot';
+import { NoteExecHistory } from './NoteExecHistory';
+import { NoteExecMarkdown } from './NoteExecMarkdown';
+import { NoteExecPanel } from './NoteExecPanel';
+import { NoteExecParamModal } from './NoteExecParamModal';
+import { resolveNoteAssetUrl } from './noteMarkdown';
+
+export interface NotePreviewModalProps {
+  note: Note;
+  onClose: () => void;
+  /** 打开后自动整篇执行（列表执行入口） */
+  autoRun?: boolean;
+  /** 执行中状态回传（列表状态点） */
+  onExecState?: (running: boolean) => void;
+}
+
+/** 笔记只读预览：不可执行时保持 Markdown 渲染；可执行时走分段执行视图 */
+export function NotePreviewModal({ note, onClose, autoRun, onExecState }: NotePreviewModalProps) {
+  const { t } = useI18n();
+  const executable = Boolean(note.executable);
+  const { session, running, start, cancel } = useNoteExec(executable ? note.id : undefined);
+  const [showHistory, setShowHistory] = useState(false);
+  const [execError, setExecError] = useState<string | undefined>(undefined);
+  const [paramPrompt, setParamPrompt] = useState<{
+    params: NoteExecRequiredParam[];
+    input: NoteExecStartInput;
+  } | null>(null);
+  const autoStarted = useRef(false);
+
+  /** 执行前先收集参数：有用户参数则弹窗（统一 / 分表），否则直接开始 */
+  const requestStart = useCallback(
+    async (input: NoteExecStartInput = {}) => {
+      setExecError(undefined);
+      try {
+        const all = await notesApi.getExecParams(note.id);
+        const relevant = input.unitId ? all.filter((p) => p.unitId === input.unitId) : all;
+        if (relevant.length > 0) {
+          setParamPrompt({ params: relevant, input });
+          return;
+        }
+        await start(input);
+      } catch (e) {
+        setExecError((e as Error).message);
+      }
+    },
+    [note.id, start],
+  );
+
+  useEffect(() => {
+    if (!executable || !autoRun || autoStarted.current) return;
+    autoStarted.current = true;
+    // 已有运行中会话时 start 会返回 busy，忽略即可（界面已恢复该会话）
+    void requestStart({});
+  }, [executable, autoRun, requestStart]);
+
+  const runUnit = (unitId: string) => {
+    void requestStart({ unitId });
+  };
+
+  useEffect(() => {
+    onExecState?.(running);
+  }, [running, onExecState]);
+
+  useEffect(
+    () => () => {
+      onExecState?.(false);
+    },
+    [onExecState],
+  );
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal note-preview-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3 className="note-preview-head">
+            <NoteColorDot color={note.color} size={10} />
+            {note.name}
+            {note.favorite && <IconStar size={14} className="inline-star" />}
+            {note.pinned && <IconPin size={14} className="note-pin-icon" />}
+          </h3>
+          <button className="icon-btn" onClick={onClose} title={t('common.close')}>
+            <IconClose size={18} />
+          </button>
+        </div>
+
+        <div className="note-preview-body">
+          {note.description ? (
+            <div className="note-preview-desc">{note.description}</div>
+          ) : (
+            <div className="note-preview-desc field-hint">{t('notes.previewDescEmpty')}</div>
+          )}
+
+          {executable && (
+            <NoteExecPanel
+              noteId={note.id}
+              session={session}
+              onStart={requestStart}
+              onCancel={() => void cancel().catch(() => undefined)}
+              onOpenHistory={() => setShowHistory(true)}
+            />
+          )}
+
+          {execError && <div className="form-error">{translateSys(execError)}</div>}
+
+          {note.body.trim() ? (
+            executable ? (
+              <NoteExecMarkdown
+                text={note.body}
+                noteId={note.id}
+                executable
+                session={session}
+                onRunUnit={runUnit}
+                onCancel={() => void cancel().catch(() => undefined)}
+              />
+            ) : (
+              <EnhancedMarkdown text={note.body} resolveUrl={resolveNoteAssetUrl} />
+            )
+          ) : (
+            <div className="empty">
+              <div className="empty-title">{t('notes.previewEmpty')}</div>
+            </div>
+          )}
+        </div>
+
+        <div className="note-preview-foot">
+          <span className="field-hint">
+            {t('notes.createdAt', { time: new Date(note.createdAt).toLocaleString() })} ·{' '}
+            {t('notes.updatedAt', { time: new Date(note.updatedAt).toLocaleString() })}
+          </span>
+          <button className="btn secondary" type="button" onClick={onClose}>
+            {t('common.close')}
+          </button>
+        </div>
+
+        {showHistory && <NoteExecHistory noteId={note.id} onClose={() => setShowHistory(false)} />}
+
+        {paramPrompt && (
+          <NoteExecParamModal
+            params={paramPrompt.params}
+            onSubmit={(args) => {
+              const { input } = paramPrompt;
+              setParamPrompt(null);
+              void start({ ...input, args }).catch((e) => setExecError((e as Error).message));
+            }}
+            onClose={() => setParamPrompt(null)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

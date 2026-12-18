@@ -9,12 +9,15 @@ import {
 } from './grouping';
 
 /**
- * 拖拽排序：模块页与工具页共用。
+ * 拖拽排序：模块页、工具页、笔记页共用。
  * - 条目仅在所属分组内移动；分组标题可跨组移动以调整分类顺序
- * - 拖拽结束立即提交 /api/reorder 持久化
+ * - 拖拽结束立即提交持久化：默认 POST /api/reorder；传 submit 时由调用方决定
  */
 export function useDragReorder<T extends { id: string }>(opts: {
-  kind: 'module' | 'tool' | 'pipeline';
+  /** 默认 /api/reorder 的排序类型；与 submit 至少传一个 */
+  kind?: 'module' | 'tool' | 'pipeline';
+  /** 自定义提交（如笔记 / 笔记本排序）；传入后不再访问 /api/reorder */
+  submit?: (next: Group<T>[]) => Promise<void>;
   baseGroups: Group<T>[];
   sortMode: boolean;
   onError?: (msg: string) => void;
@@ -38,11 +41,15 @@ export function useDragReorder<T extends { id: string }>(opts: {
   const submit = async (next: Group<T>[]) => {
     setLocalGroups(next);
     try {
-      await api.post('/api/reorder', {
-        kind,
-        categoryOrder: categoryOrderOf(next),
-        order: flattenOrder(next),
-      });
+      if (opts.submit) {
+        await opts.submit(next);
+      } else if (kind) {
+        await api.post('/api/reorder', {
+          kind,
+          categoryOrder: categoryOrderOf(next),
+          order: flattenOrder(next),
+        });
+      }
     } catch (e) {
       onError?.((e as Error).message);
       setLocalGroups(null);

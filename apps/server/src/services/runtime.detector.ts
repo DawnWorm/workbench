@@ -267,19 +267,30 @@ export async function listInterpreters(kind: RuntimeKind): Promise<InterpreterCa
     for (const c of ['miniconda3', 'anaconda3', 'miniforge3']) {
       add(bin(path.join(home, c), 'python3'), 'conda');
     }
-    add(which('python3'), 'PATH');
-    add(which('python'), 'PATH');
     if (isWin) {
+      // Windows 官方安装器默认目录（每个版本一个子目录）
+      const localPrograms = process.env.LOCALAPPDATA
+        ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Python')
+        : '';
+      for (const d of readDirs(localPrograms)) {
+        add(path.join(localPrograms, d, 'python.exe'), 'Python');
+      }
+      // py launcher 列出全部已安装版本（含 Store 安装）
       const py = which('py');
       if (py) {
         try {
-          const out = await run([py, '-3', '-c', 'import sys;print(sys.executable)']);
-          add(out.split('\n').map((l) => l.trim()).find(Boolean), 'py launcher');
+          const out = await run([py, '-0p']);
+          for (const line of out.split(/\r?\n/)) {
+            const m = /([A-Za-z]:\\[^\r\n]*?python(?:\.exe)?)\s*$/i.exec(line);
+            if (m) add(m[1].trim(), 'py launcher');
+          }
         } catch {
-          /* 忽略 */
+          /* 忽略：没有 py launcher */
         }
       }
     }
+    add(which('python3'), 'PATH');
+    add(which('python'), 'PATH');
   }
 
   if (kind === 'java') {
@@ -289,14 +300,26 @@ export async function listInterpreters(kind: RuntimeKind): Promise<InterpreterCa
     for (const d of readDirs('/usr/lib/jvm')) add(bin(path.join('/usr/lib/jvm', d), 'java'), 'jvm');
     const sdkman = path.join(home, '.sdkman', 'candidates', 'java');
     for (const d of readDirs(sdkman)) add(bin(path.join(sdkman, d), 'java'), 'sdkman');
+    // IntelliJ / Gradle 下载的 JDK
+    const jdks = path.join(home, '.jdks');
+    for (const d of readDirs(jdks)) add(bin(path.join(jdks, d), 'java'), 'IDE');
     if (isWin) {
       const roots = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)']].filter(Boolean) as string[];
+      const vendors = [
+        ['Java', 'Program Files'],
+        ['Eclipse Adoptium', 'Adoptium'],
+        ['Microsoft', 'Microsoft'],
+        ['Zulu', 'Zulu'],
+        ['Amazon Corretto', 'Corretto'],
+        ['BellSoft', 'BellSoft'],
+        ['Semeru', 'Semeru'],
+        ['Eclipse Foundation', 'Eclipse'],
+      ];
       for (const root of roots) {
-        for (const vendor of readDirs(path.join(root, 'Java'))) {
-          add(bin(path.join(root, 'Java', vendor), 'java'), 'Program Files');
-        }
-        for (const vendor of readDirs(path.join(root, 'Eclipse Adoptium'))) {
-          add(bin(path.join(root, 'Eclipse Adoptium', vendor), 'java'), 'Adoptium');
+        for (const [dir, source] of vendors) {
+          for (const vendor of readDirs(path.join(root, dir))) {
+            add(bin(path.join(root, dir, vendor), 'java'), source);
+          }
         }
       }
     }
@@ -309,11 +332,19 @@ export async function listInterpreters(kind: RuntimeKind): Promise<InterpreterCa
     const real = (() => {
       try { return fs.realpathSync(c.path); } catch { return path.resolve(c.path); }
     })();
-    if (!fs.existsSync(real) || seen.has(real)) return false;
-    seen.add(real);
+    // Windows 路径大小写不敏感：统一小写后去重
+    const key = process.platform === 'win32' ? real.toLowerCase() : real;
+    if (!fs.existsSync(real) || seen.has(key)) return false;
+    // Java 只保留含 javac 的 JDK（排除 JRE：JRE 无法编译/运行 jshell）
+    if (kind === 'java') {
+      const home = path.dirname(path.dirname(real));
+      const javac = path.join(home, 'bin', isWin ? 'javac.exe' : 'javac');
+      if (!fs.existsSync(javac)) return false;
+    }
+    seen.add(key);
     c.path = real;
     return true;
-  }).slice(0, 12);
+  }).slice(0, 16);
 
   const checked = await Promise.all(
     unique.map(async (c) => {
@@ -330,11 +361,15 @@ export async function listInterpreters(kind: RuntimeKind): Promise<InterpreterCa
   const realpath = (p: string) => {
     try { return fs.realpathSync(p); } catch { return p; }
   };
+  const keyOf = (p: string) => {
+    const real = realpath(p);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  };
   const fallback = (await detectInterpreter(kind))?.path;
   let defaultPath = fallback;
   if (!defaultPath && list.length) defaultPath = list[0].path;
-  const defaultReal = defaultPath ? realpath(defaultPath) : '';
-  const marked = list.map((c) => ({ ...c, isDefault: realpath(c.path) === defaultReal }));
+  const defaultKey = defaultPath ? keyOf(defaultPath) : '';
+  const marked = list.map((c) => ({ ...c, isDefault: keyOf(c.path) === defaultKey }));
   if (defaultPath && !marked.some((c) => c.isDefault)) {
     const version = await probeVersion(kind, [defaultPath]).catch(() => '');
     if (version) marked.unshift({ path: defaultPath, version, source: '默认', isDefault: true });

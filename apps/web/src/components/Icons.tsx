@@ -48,10 +48,36 @@ export const IconPipelines = wrap(
   </>,
 );
 
+export const IconNotes = wrap(
+  <>
+    <path d="M6 3.5h9.5L19 7v13.5H6z" />
+    <path d="M15.5 3.5V7H19" />
+    <path d="M9 11h7M9 14.5h7M9 18h4.5" />
+  </>,
+);
+
 export const IconSettings = wrap(
   <>
     <circle cx="12" cy="12" r="3" />
     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+  </>,
+);
+
+export const IconPalette = wrap(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="8.8" cy="9.2" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="15.2" cy="9.2" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="8.8" cy="15.2" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="15.2" cy="15.2" r="1.1" fill="currentColor" stroke="none" />
+  </>,
+);
+
+/** 圆圈 + 斜线：表示「全部 / 无筛选」 */
+export const IconCircleSlash = wrap(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M5.6 18.4 18.4 5.6" />
   </>,
 );
 

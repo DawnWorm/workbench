@@ -9,10 +9,12 @@ import { PipelinesPage } from './pages/PipelinesPage';
 import { PipelineEditorPage } from './pages/PipelineEditorPage';
 import { PipelineRunPage } from './pages/PipelineRunPage';
 import { ToolsPage } from './pages/ToolsPage';
+import { NotesPage } from './pages/NotesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
   IconAgent,
   IconModules,
+  IconNotes,
   IconPipelines,
   IconTools,
   IconSettings,
@@ -30,6 +32,7 @@ function Sidebar() {
   const items = [
     { to: '/agent', label: t('nav.agent'), Icon: IconAgent },
     { to: '/modules', label: t('nav.modules'), Icon: IconModules },
+    { to: '/notes', label: t('nav.notes'), Icon: IconNotes },
     { to: '/pipelines', label: t('nav.pipelines'), Icon: IconPipelines },
     { to: '/tools', label: t('nav.tools'), Icon: IconTools },
     { to: '/settings', label: t('nav.settings'), Icon: IconSettings },
@@ -76,6 +79,7 @@ function Topbar() {
   const titles: Record<string, { title: string; subtitle: string }> = {
     '/agent': { title: t('page.agentTitle'), subtitle: t('page.agentSubtitle') },
     '/modules': { title: t('page.modulesTitle'), subtitle: t('page.modulesSubtitle') },
+    '/notes': { title: t('page.notesTitle'), subtitle: t('page.notesSubtitle') },
     '/tools': { title: t('page.toolsTitle'), subtitle: t('page.toolsSubtitle') },
     '/settings': { title: t('page.settingsTitle'), subtitle: t('page.settingsSubtitle') },
   };
@@ -123,6 +127,8 @@ export function App() {
   const location = useLocation();
   const isAgent = location.pathname === '/agent' || location.pathname === '/';
   const isSettings = location.pathname === '/settings';
+  // 笔记页常驻挂载：切到其它菜单只隐藏不卸载，编辑中的笔记与已加载列表得以保留
+  const isNotes = location.pathname === '/notes';
   // 编排页常驻挂载：新增/编辑期间切到其它菜单只隐藏不卸载，已填内容与已加载状态得以保留
   const isPipelineEditor = Boolean(
     matchPath('/pipelines/new', location.pathname) || matchPath('/pipelines/:id/edit', location.pathname),
@@ -147,6 +153,10 @@ export function App() {
           <div className="settings-keepalive" hidden={!isSettings}>
             <SettingsPage />
           </div>
+          {/* 笔记页常驻挂载：切换菜单不卸载，编辑态与草稿状态保留（草稿另存本地，防意外退出） */}
+          <div className="notes-keepalive" hidden={!isNotes}>
+            <NotesPage />
+          </div>
           {/* 编排页常驻挂载：切换菜单不卸载，新增/编辑内容保留（仅内存，不持久化） */}
           <div className="pipeline-editor-keepalive" hidden={!isPipelineEditor}>
             <PipelineEditorPage path={editorPath} active={isPipelineEditor} />
@@ -154,6 +164,8 @@ export function App() {
           <Routes>
             <Route path="/" element={<Navigate to="/agent" replace />} />
             <Route path="/modules" element={<ModulesPage />} />
+            {/* /notes 由常驻容器渲染，这里仅占位以匹配路由 */}
+            <Route path="/notes" element={null} />
             <Route path="/pipelines" element={<PipelinesPage />} />
             {/* /pipelines/new 与 /pipelines/:id/edit 由常驻容器渲染，这里仅占位以匹配路由 */}
             <Route path="/pipelines/new" element={null} />

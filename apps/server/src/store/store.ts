@@ -1,8 +1,85 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Module, Tool, Settings, AgentUsageSummary, AgentSessionSummary, PipelineDef, PipelineRun, PipelineStepRun } from '@workbench/shared';
+import type {
+  Module,
+  Tool,
+  Settings,
+  AgentUsageSummary,
+  AgentSessionSummary,
+  PipelineDef,
+  PipelineRun,
+  PipelineStepRun,
+  Notebook,
+  Note,
+  NoteColorKey,
+  NoteExecConfig,
+  NoteExecRunSummary,
+  NoteExecRunDetail,
+} from '@workbench/shared';
 import type { UsageRow } from '../agents/usage/types.js';
+
+/** 笔记元数据（Store 内部类型：元数据 + 正文文件名，不含正文） */
+export type NoteMeta = Omit<Note, 'body' | 'bodyMissing'> & {
+  file: string;
+  /** 执行配置（exec_config JSON 解析结果；损坏时为 undefined） */
+  execConfig?: NoteExecConfig;
+};
+
+/** 执行会话行（note_exec_runs） */
+export interface NoteExecRunRow {
+  id: string;
+  noteId: string;
+  noteName: string;
+  mode: 'all' | 'single';
+  status: string;
+  onFail: 'abort' | 'continue';
+  platform: string;
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+}
+
+/** 执行单元日志行（note_exec_unit_runs） */
+export interface NoteExecUnitRunRow {
+  id: string;
+  runId: string;
+  unitId: string;
+  kind: string;
+  label: string;
+  language?: string;
+  entityId?: string;
+  status: string;
+  exitCode?: number | null;
+  error?: string;
+  output: string;
+  truncated?: boolean;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+/** exec_config JSON 容错解析：损坏时返回 undefined 并告警，不阻断读取 */
+function parseExecConfig(raw: unknown): NoteExecConfig | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    return parsed as NoteExecConfig;
+  } catch {
+    console.warn('[store] exec_config JSON 解析失败，按未配置处理');
+    return undefined;
+  }
+}
+
+/** 笔记图片登记行 */
+export interface NoteAsset {
+  id: string;
+  noteId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  createdAt: number;
+}
 
 /**
  * SQLite 持久化层。
@@ -182,6 +259,88 @@ export class Store {
         PRIMARY KEY (run_id, step_id)
       );
       CREATE INDEX IF NOT EXISTS idx_pipeline_run_steps_run ON pipeline_run_steps(run_id, step_index);
+
+      -- 笔记本（笔记分类；删除时笔记转未归属，不级联删除）
+      CREATE TABLE IF NOT EXISTS notebooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_notebooks_name ON notebooks(name);
+      CREATE INDEX IF NOT EXISTS idx_notebooks_sort ON notebooks(sort_order);
+
+      -- 笔记元数据（正文落 <DATA_DIR>/notes/*.md，表内只存文件名）
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        file TEXT NOT NULL,
+        color TEXT,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        notebook_id TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        executable INTEGER NOT NULL DEFAULT 0,
+        exec_config TEXT,
+        FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE SET NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_file ON notes(file);
+      CREATE INDEX IF NOT EXISTS idx_notes_notebook ON notes(notebook_id, sort_order);
+      CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
+
+      -- 笔记图片登记（引用计数来源；物理文件在 <DATA_DIR>/notes/assets）
+      CREATE TABLE IF NOT EXISTS note_assets (
+        id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_assets_note ON note_assets(note_id);
+      CREATE INDEX IF NOT EXISTS idx_note_assets_file ON note_assets(filename);
+
+      -- 执行会话（一次执行一条；运行中以内存为准，结束后写入）
+      CREATE TABLE IF NOT EXISTS note_exec_runs (
+        id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        note_name TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        on_fail TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        error TEXT,
+        FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_exec_runs_note ON note_exec_runs(note_id, started_at DESC);
+
+      -- 执行单元日志（一次会话内每个单元一条）
+      CREATE TABLE IF NOT EXISTS note_exec_unit_runs (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        language TEXT,
+        entity_id TEXT,
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        error TEXT,
+        output TEXT NOT NULL DEFAULT '',
+        truncated INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER,
+        ended_at INTEGER,
+        FOREIGN KEY (run_id) REFERENCES note_exec_runs(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_exec_unit_runs_run ON note_exec_unit_runs(run_id);
     `);
 
     // 增量迁移：为已有库补充新列（已存在则忽略）
@@ -193,6 +352,8 @@ export class Store {
     this.addColumnIfMissing('tools', 'favorite', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumnIfMissing('tools', 'category', 'TEXT');
     this.addColumnIfMissing('tools', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('notes', 'executable', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('notes', 'exec_config', 'TEXT');
   }
 
   /** 幂等地补列：SQLite 无 ADD COLUMN IF NOT EXISTS，先查 pragma */
@@ -967,6 +1128,462 @@ export class Store {
       commandCalls: row?.command_calls ?? 0,
       commandFailures: row?.command_failures ?? 0,
       fileChanges: row?.file_changes ?? 0,
+    };
+  }
+
+  // ---------- Notebook ----------
+
+  listNotebooks(): Notebook[] {
+    const rows = this.db
+      .prepare('SELECT * FROM notebooks ORDER BY sort_order ASC, created_at ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToNotebook(r));
+  }
+
+  getNotebook(id: string): Notebook | undefined {
+    const row = this.db.prepare('SELECT * FROM notebooks WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToNotebook(row) : undefined;
+  }
+
+  findNotebookByName(name: string): Notebook | undefined {
+    const row = this.db.prepare('SELECT * FROM notebooks WHERE name = ?').get(name) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToNotebook(row) : undefined;
+  }
+
+  createNotebook(nb: Notebook): void {
+    this.db
+      .prepare(
+        `INSERT INTO notebooks (id, name, color, sort_order, created_at, updated_at)
+         VALUES (@id, @name, @color, @sort_order, @created_at, @updated_at)`,
+      )
+      .run({
+        id: nb.id,
+        name: nb.name,
+        color: nb.color ?? null,
+        sort_order: nb.sortOrder ?? 0,
+        created_at: nb.createdAt,
+        updated_at: nb.updatedAt,
+      });
+  }
+
+  updateNotebook(nb: Notebook): void {
+    this.db
+      .prepare(
+        `UPDATE notebooks SET name=@name, color=@color, sort_order=@sort_order, updated_at=@updated_at
+         WHERE id=@id`,
+      )
+      .run({
+        id: nb.id,
+        name: nb.name,
+        color: nb.color ?? null,
+        sort_order: nb.sortOrder ?? 0,
+        updated_at: nb.updatedAt,
+      });
+  }
+
+  deleteNotebook(id: string): void {
+    this.db.prepare('DELETE FROM notebooks WHERE id = ?').run(id);
+  }
+
+  /** 批量更新笔记本排序（事务；同步刷新 updated_at） */
+  reorderNotebooks(order: Record<string, number>): void {
+    const now = Date.now();
+    const stmt = this.db.prepare('UPDATE notebooks SET sort_order = ?, updated_at = ? WHERE id = ?');
+    const tx = this.db.transaction((entries: [string, number][]) => {
+      for (const [id, idx] of entries) stmt.run(idx, now, id);
+    });
+    tx(Object.entries(order));
+  }
+
+  private rowToNotebook(r: Record<string, unknown>): Notebook {
+    return {
+      id: r.id as string,
+      name: r.name as string,
+      color: ((r.color as string | null) || undefined) as NoteColorKey | undefined,
+      sortOrder: (r.sort_order as number) ?? 0,
+      createdAt: r.created_at as number,
+      updatedAt: r.updated_at as number,
+    };
+  }
+
+  // ---------- Note（元数据；正文在文件） ----------
+
+  listNotes(): NoteMeta[] {
+    const rows = this.db
+      .prepare('SELECT * FROM notes ORDER BY sort_order ASC, created_at ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToNote(r));
+  }
+
+  /** 按 (created_at, id) 游标分批读取元数据（检索用，不读正文文件） */
+  iterateNotesMeta(cursor: { createdAt: number; id: string } | null, limit: number): NoteMeta[] {
+    const rows = cursor
+      ? (this.db
+          .prepare(
+            `SELECT * FROM notes
+             WHERE created_at > ? OR (created_at = ? AND id > ?)
+             ORDER BY created_at ASC, id ASC LIMIT ?`,
+          )
+          .all(cursor.createdAt, cursor.createdAt, cursor.id, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare('SELECT * FROM notes ORDER BY created_at ASC, id ASC LIMIT ?')
+          .all(limit) as Record<string, unknown>[]);
+    return rows.map((r) => this.rowToNote(r));
+  }
+
+  getNote(id: string): NoteMeta | undefined {
+    const row = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToNote(row) : undefined;
+  }
+
+  createNote(n: NoteMeta): void {
+    this.db
+      .prepare(
+        `INSERT INTO notes (id, name, description, file, color, favorite, pinned, notebook_id, sort_order, created_at, updated_at, executable, exec_config)
+         VALUES (@id, @name, @description, @file, @color, @favorite, @pinned, @notebook_id, @sort_order, @created_at, @updated_at, @executable, @exec_config)`,
+      )
+      .run({
+        id: n.id,
+        name: n.name,
+        description: n.description,
+        file: n.file,
+        color: n.color ?? null,
+        favorite: n.favorite ? 1 : 0,
+        pinned: n.pinned ? 1 : 0,
+        notebook_id: n.notebookId ?? null,
+        sort_order: n.sortOrder ?? 0,
+        created_at: n.createdAt,
+        updated_at: n.updatedAt,
+        executable: n.executable ? 1 : 0,
+        exec_config: n.execConfig ? JSON.stringify(n.execConfig) : null,
+      });
+  }
+
+  updateNote(n: NoteMeta): void {
+    this.db
+      .prepare(
+        `UPDATE notes SET name=@name, description=@description, file=@file, color=@color,
+         favorite=@favorite, pinned=@pinned, notebook_id=@notebook_id, sort_order=@sort_order,
+         updated_at=@updated_at, executable=@executable, exec_config=@exec_config WHERE id=@id`,
+      )
+      .run({
+        id: n.id,
+        name: n.name,
+        description: n.description,
+        file: n.file,
+        color: n.color ?? null,
+        favorite: n.favorite ? 1 : 0,
+        pinned: n.pinned ? 1 : 0,
+        notebook_id: n.notebookId ?? null,
+        sort_order: n.sortOrder ?? 0,
+        updated_at: n.updatedAt,
+        executable: n.executable ? 1 : 0,
+        exec_config: n.execConfig ? JSON.stringify(n.execConfig) : null,
+      });
+  }
+
+  /** 批量插入笔记元数据（单事务；导入阶段一用） */
+  createNotesBatch(notes: NoteMeta[]): void {
+    if (notes.length === 0) return;
+    const stmt = this.db.prepare(
+      `INSERT INTO notes (id, name, description, file, color, favorite, pinned, notebook_id, sort_order, created_at, updated_at, executable, exec_config)
+       VALUES (@id, @name, @description, @file, @color, @favorite, @pinned, @notebook_id, @sort_order, @created_at, @updated_at, @executable, @exec_config)`,
+    );
+    const tx = this.db.transaction((items: NoteMeta[]) => {
+      for (const n of items) {
+        stmt.run({
+          id: n.id,
+          name: n.name,
+          description: n.description,
+          file: n.file,
+          color: n.color ?? null,
+          favorite: n.favorite ? 1 : 0,
+          pinned: n.pinned ? 1 : 0,
+          notebook_id: n.notebookId ?? null,
+          sort_order: n.sortOrder ?? 0,
+          created_at: n.createdAt,
+          updated_at: n.updatedAt,
+          executable: n.executable ? 1 : 0,
+          exec_config: n.execConfig ? JSON.stringify(n.execConfig) : null,
+        });
+      }
+    });
+    tx(notes);
+  }
+
+  /** 删除笔记：事务内先删资源登记行，再删笔记行 */
+  deleteNote(id: string): void {
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM note_assets WHERE note_id = ?').run(id);
+      this.db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+    });
+    tx();
+  }
+
+  /** 批量更新笔记排序（事务） */
+  reorderNotes(order: Record<string, number>): void {
+    const stmt = this.db.prepare('UPDATE notes SET sort_order = ? WHERE id = ?');
+    const tx = this.db.transaction((entries: [string, number][]) => {
+      for (const [id, idx] of entries) stmt.run(idx, id);
+    });
+    tx(Object.entries(order));
+  }
+
+  /** 批量设置归属笔记本；返回受影响行数 */
+  batchSetNotebook(ids: string[], notebookId: string | null): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const stmt = this.db.prepare(
+      `UPDATE notes SET notebook_id = ?, updated_at = ? WHERE id IN (${placeholders})`,
+    );
+    const tx = this.db.transaction(() => stmt.run(notebookId, Date.now(), ...ids).changes);
+    return tx();
+  }
+
+  /** 批量删除笔记（事务；返回删除行数） */
+  batchDeleteNotes(ids: string[]): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const tx = this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM note_assets WHERE note_id IN (${placeholders})`).run(...ids);
+      return this.db.prepare(`DELETE FROM notes WHERE id IN (${placeholders})`).run(...ids).changes;
+    });
+    return tx();
+  }
+
+  /** 全部正文文件名（孤儿巡检用） */
+  listNoteFiles(): string[] {
+    const rows = this.db.prepare('SELECT file FROM notes').all() as { file: string }[];
+    return rows.map((r) => r.file);
+  }
+
+  private rowToNote(r: Record<string, unknown>): NoteMeta {
+    return {
+      id: r.id as string,
+      name: r.name as string,
+      description: r.description as string,
+      file: r.file as string,
+      color: ((r.color as string | null) || undefined) as NoteColorKey | undefined,
+      favorite: Boolean(r.favorite),
+      pinned: Boolean(r.pinned),
+      notebookId: (r.notebook_id as string | null) ?? undefined,
+      sortOrder: (r.sort_order as number) ?? 0,
+      createdAt: r.created_at as number,
+      updatedAt: r.updated_at as number,
+      executable: Boolean(r.executable),
+      execConfig: parseExecConfig(r.exec_config),
+    };
+  }
+
+  // ---------- Note Exec Log ----------
+
+  createExecRun(run: NoteExecRunRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO note_exec_runs (id, note_id, note_name, mode, status, on_fail, platform, started_at, ended_at, error)
+         VALUES (@id, @note_id, @note_name, @mode, @status, @on_fail, @platform, @started_at, @ended_at, @error)`,
+      )
+      .run({
+        id: run.id,
+        note_id: run.noteId,
+        note_name: run.noteName,
+        mode: run.mode,
+        status: run.status,
+        on_fail: run.onFail,
+        platform: run.platform,
+        started_at: run.startedAt,
+        ended_at: run.endedAt ?? null,
+        error: run.error ?? null,
+      });
+  }
+
+  /** 更新执行会话（会话开始时先落库，结束时补终态；单元行外键依赖该行先存在） */
+  updateExecRun(
+    id: string,
+    patch: { status?: string; endedAt?: number; error?: string },
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE note_exec_runs
+         SET status = COALESCE(@status, status),
+             ended_at = COALESCE(@ended_at, ended_at),
+             error = COALESCE(@error, error)
+         WHERE id = @id`,
+      )
+      .run({
+        id,
+        status: patch.status ?? null,
+        ended_at: patch.endedAt ?? null,
+        error: patch.error ?? null,
+      });
+  }
+
+  createExecUnitRun(unit: NoteExecUnitRunRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO note_exec_unit_runs
+         (id, run_id, unit_id, kind, label, language, entity_id, status, exit_code, error, output, truncated, started_at, ended_at)
+         VALUES (@id, @run_id, @unit_id, @kind, @label, @language, @entity_id, @status, @exit_code, @error, @output, @truncated, @started_at, @ended_at)`,
+      )
+      .run({
+        id: unit.id,
+        run_id: unit.runId,
+        unit_id: unit.unitId,
+        kind: unit.kind,
+        label: unit.label,
+        language: unit.language ?? null,
+        entity_id: unit.entityId ?? null,
+        status: unit.status,
+        exit_code: unit.exitCode ?? null,
+        error: unit.error ?? null,
+        output: unit.output,
+        truncated: unit.truncated ? 1 : 0,
+        started_at: unit.startedAt ?? null,
+        ended_at: unit.endedAt ?? null,
+      });
+  }
+
+  /** 按笔记列出执行会话（时间倒序；含单元数与失败数聚合，不含输出正文） */
+  listExecRuns(noteId: string, limit: number): NoteExecRunSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT r.*,
+           (SELECT COUNT(*) FROM note_exec_unit_runs u WHERE u.run_id = r.id) AS unit_count,
+           (SELECT COUNT(*) FROM note_exec_unit_runs u WHERE u.run_id = r.id AND u.status = 'failed') AS failed_count
+         FROM note_exec_runs r
+         WHERE r.note_id = ?
+         ORDER BY r.started_at DESC
+         LIMIT ?`,
+      )
+      .all(noteId, limit) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToExecRunSummary(r));
+  }
+
+  /** 执行会话详情（校验笔记归属；含单元日志） */
+  getExecRun(noteId: string, runId: string): NoteExecRunDetail | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT r.*,
+           (SELECT COUNT(*) FROM note_exec_unit_runs u WHERE u.run_id = r.id) AS unit_count,
+           (SELECT COUNT(*) FROM note_exec_unit_runs u WHERE u.run_id = r.id AND u.status = 'failed') AS failed_count
+         FROM note_exec_runs r
+         WHERE r.id = ? AND r.note_id = ?`,
+      )
+      .get(runId, noteId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+
+    const unitRows = this.db
+      .prepare('SELECT * FROM note_exec_unit_runs WHERE run_id = ? ORDER BY rowid ASC')
+      .all(runId) as Record<string, unknown>[];
+
+    const summary = this.rowToExecRunSummary(row);
+    return {
+      ...summary,
+      units: unitRows.map((u) => ({
+        unitId: u.unit_id as string,
+        kind: u.kind as NoteExecRunDetail['units'][number]['kind'],
+        label: u.label as string,
+        language: (u.language as NoteExecRunDetail['units'][number]['language']) ?? undefined,
+        entityId: (u.entity_id as string | null) ?? undefined,
+        status: u.status as NoteExecRunDetail['units'][number]['status'],
+        exitCode: (u.exit_code as number | null) ?? null,
+        error: (u.error as string | null) ?? undefined,
+        output: (u.output as string) ?? '',
+        truncated: Boolean(u.truncated),
+        startedAt: (u.started_at as number | null) ?? undefined,
+        endedAt: (u.ended_at as number | null) ?? undefined,
+      })),
+    };
+  }
+
+  /** 删除早于阈值的执行会话（级联删单元行），返回删除条数 */
+  deleteExpiredExecRuns(before: number): number {
+    return this.db.prepare('DELETE FROM note_exec_runs WHERE started_at < ?').run(before).changes;
+  }
+
+  private rowToExecRunSummary(r: Record<string, unknown>): NoteExecRunSummary {
+    return {
+      id: r.id as string,
+      noteId: r.note_id as string,
+      noteName: r.note_name as string,
+      mode: r.mode as NoteExecRunSummary['mode'],
+      status: r.status as NoteExecRunSummary['status'],
+      onFail: r.on_fail as NoteExecRunSummary['onFail'],
+      platform: r.platform as NoteExecRunSummary['platform'],
+      startedAt: r.started_at as number,
+      endedAt: (r.ended_at as number | null) ?? undefined,
+      unitCount: (r.unit_count as number) ?? 0,
+      failedCount: (r.failed_count as number) ?? 0,
+      error: (r.error as string | null) ?? undefined,
+    };
+  }
+
+  // ---------- Note Asset ----------
+
+  listAssetsByNote(noteId: string): NoteAsset[] {
+    const rows = this.db
+      .prepare('SELECT * FROM note_assets WHERE note_id = ?')
+      .all(noteId) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToAsset(r));
+  }
+
+  createAsset(a: NoteAsset): void {
+    this.db
+      .prepare(
+        `INSERT INTO note_assets (id, note_id, filename, mime, size, created_at)
+         VALUES (@id, @note_id, @filename, @mime, @size, @created_at)`,
+      )
+      .run({
+        id: a.id,
+        note_id: a.noteId,
+        filename: a.filename,
+        mime: a.mime,
+        size: a.size,
+        created_at: a.createdAt,
+      });
+  }
+
+  /** 删除某笔记全部资源登记行，返回去重后的 filename 清单 */
+  deleteAssetsByNote(noteId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT DISTINCT filename FROM note_assets WHERE note_id = ?')
+      .all(noteId) as { filename: string }[];
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM note_assets WHERE note_id = ?').run(noteId);
+      this.db.prepare('DELETE FROM notes WHERE id = ?').run(noteId);
+    });
+    tx();
+    return rows.map((r) => r.filename);
+  }
+
+  countAssetRefs(filename: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS n FROM note_assets WHERE filename = ?')
+      .get(filename) as { n: number };
+    return row.n;
+  }
+
+  findAssetByFilename(filename: string): NoteAsset | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM note_assets WHERE filename = ? LIMIT 1')
+      .get(filename) as Record<string, unknown> | undefined;
+    return row ? this.rowToAsset(row) : undefined;
+  }
+
+  private rowToAsset(r: Record<string, unknown>): NoteAsset {
+    return {
+      id: r.id as string,
+      noteId: r.note_id as string,
+      filename: r.filename as string,
+      mime: r.mime as string,
+      size: r.size as number,
+      createdAt: r.created_at as number,
     };
   }
 

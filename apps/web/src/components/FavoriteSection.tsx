@@ -6,7 +6,7 @@ import type { ViewMode } from './viewMode';
 /**
  * 收藏区展开状态：按 scope（module / tool）独立持久化，默认展开。
  */
-export function useFavoriteToggle(scope: 'module' | 'tool' | 'pipeline') {
+export function useFavoriteToggle(scope: 'module' | 'tool' | 'pipeline' | 'note') {
   const key = `wb:fav-open:${scope}`;
   const [open, setOpen] = useState<boolean>(() => {
     const v = localStorage.getItem(key);

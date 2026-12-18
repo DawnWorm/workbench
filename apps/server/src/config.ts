@@ -14,6 +14,18 @@ export interface AppConfig {
   toolExecQueueMax: number;
   /** 批量执行整体超时（毫秒） */
   toolExecBatchTimeoutMs: number;
+  /** 可执行笔记：内核 / 超时 / 输出上限 / 失败策略 / 日志保留期 */
+  noteExec: {
+    kernelIdleMs: number;
+    kernelMax: number;
+    codeTimeoutMs: number;
+    shellTimeoutMs: number;
+    /** 常驻工具启动观察窗（毫秒） */
+    toolStartGraceMs: number;
+    outputLimitBytes: number;
+    defaultOnFail: 'abort' | 'continue';
+    logRetentionDays: number;
+  };
 }
 
 function parsePort(raw: string | undefined, fallback: number): number {
@@ -79,6 +91,63 @@ export function loadConfig(): AppConfig {
     throw new Error('[config] CORS_ORIGIN 不能为空');
   }
 
+  // 可执行笔记：默认值集中在此，服务实现内不得再出现同名魔法数字
+  const rawOnFail = process.env.NOTE_EXEC_DEFAULT_ON_FAIL;
+  let defaultOnFail: 'abort' | 'continue' = 'abort';
+  if (rawOnFail && rawOnFail !== 'abort' && rawOnFail !== 'continue') {
+    console.warn(`[config] NOTE_EXEC_DEFAULT_ON_FAIL 无效（${rawOnFail}），回退默认值 abort`);
+  } else if (rawOnFail === 'continue') {
+    defaultOnFail = 'continue';
+  }
+
+  const noteExec = {
+    kernelIdleMs: parseIntInRange(
+      process.env.NOTE_EXEC_KERNEL_IDLE_MS,
+      600000,
+      60000,
+      86400000,
+      'NOTE_EXEC_KERNEL_IDLE_MS',
+    ),
+    kernelMax: parseIntInRange(process.env.NOTE_EXEC_KERNEL_MAX, 8, 1, 32, 'NOTE_EXEC_KERNEL_MAX'),
+    codeTimeoutMs: parseIntInRange(
+      process.env.NOTE_EXEC_CODE_TIMEOUT_MS,
+      60000,
+      1000,
+      3600000,
+      'NOTE_EXEC_CODE_TIMEOUT_MS',
+    ),
+    shellTimeoutMs: parseIntInRange(
+      process.env.NOTE_EXEC_SHELL_TIMEOUT_MS,
+      300000,
+      1000,
+      3600000,
+      'NOTE_EXEC_SHELL_TIMEOUT_MS',
+    ),
+    // 常驻工具启动观察窗：窗口内持续存活才算启动成功，窗口内退出非零判失败
+    toolStartGraceMs: parseIntInRange(
+      process.env.NOTE_EXEC_TOOL_START_GRACE_MS,
+      5000,
+      500,
+      60000,
+      'NOTE_EXEC_TOOL_START_GRACE_MS',
+    ),
+    outputLimitBytes: parseIntInRange(
+      process.env.NOTE_EXEC_OUTPUT_LIMIT_BYTES,
+      1048576,
+      65536,
+      10485760,
+      'NOTE_EXEC_OUTPUT_LIMIT_BYTES',
+    ),
+    defaultOnFail,
+    logRetentionDays: parseIntInRange(
+      process.env.NOTE_EXEC_LOG_RETENTION_DAYS,
+      30,
+      1,
+      365,
+      'NOTE_EXEC_LOG_RETENTION_DAYS',
+    ),
+  };
+
   return {
     host,
     port,
@@ -88,5 +157,6 @@ export function loadConfig(): AppConfig {
     toolExecConcurrency,
     toolExecQueueMax,
     toolExecBatchTimeoutMs,
+    noteExec,
   };
 }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
 import type { SettingsService } from '../services/settings.service.js';
 import type { SearchProvider } from '../search/search.service.js';
 import type { ModuleService } from '../services/module.service.js';
@@ -21,6 +22,31 @@ export function registerMiscRoutes(
 
   // 检测本机用户主目录：由平台适配器实现，业务层不感知 OS 差异
   app.post('/api/runtime/home', async () => ({ path: await currentAdapter.homeDir() }));
+
+  // 导出 PDF 用的中文字体：优先返回本机可用的单字重 TTF（离线可用，避免外网依赖）
+  app.get('/api/fonts/cjk', async (_req, reply) => {
+    const candidates = [
+      'C:\\Windows\\Fonts\\simhei.ttf',
+      'C:\\Windows\\Fonts\\simkai.ttf',
+      'C:\\Windows\\Fonts\\Deng.ttf',
+      '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf',
+      '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttf',
+      '/Library/Fonts/Arial Unicode.ttf',
+    ];
+    for (const file of candidates) {
+      try {
+        if (!fs.existsSync(file)) continue;
+        const buf = await fs.promises.readFile(file);
+        return reply
+          .header('Content-Type', 'font/ttf')
+          .header('Cache-Control', 'public, max-age=86400')
+          .send(buf);
+      } catch {
+        // 单个候选失败不影响继续尝试
+      }
+    }
+    reply.status(404).send({ code: 'NOT_FOUND', message: 'sys:pdfFontUnavailable' });
+  });
 
   app.put<{ Body: Partial<Settings> }>('/api/settings', async (req) => {
     return settingsService.save(req.body);

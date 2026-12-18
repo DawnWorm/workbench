@@ -1,5 +1,5 @@
 import { useI18n } from '../i18n';
-import { IconPin, IconStar, IconTag } from './Icons';
+import { IconPin, IconPlay, IconStar, IconTag } from './Icons';
 
 /** 开关行：图标 + 标题 + 说明 + 右侧切换 */
 export function ToggleRow({
@@ -10,7 +10,7 @@ export function ToggleRow({
   onChange,
   accent,
 }: {
-  icon: 'pin' | 'star';
+  icon: 'pin' | 'star' | 'play';
   title: string;
   desc?: string;
   checked: boolean;
@@ -18,7 +18,7 @@ export function ToggleRow({
   accent?: 'primary' | 'warning';
 }) {
   const { t } = useI18n();
-  const Icon = icon === 'pin' ? IconPin : IconStar;
+  const Icon = icon === 'pin' ? IconPin : icon === 'play' ? IconPlay : IconStar;
   return (
     <button
       type="button"
