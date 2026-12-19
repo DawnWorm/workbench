@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { PipelineDef, PipelineRequiredParam, RiskLevel, Settings } from '@workbench/shared';
 import { api } from '../api/client';
-import { useSearch } from '../api/useSearch';
+import { useEntitySearch } from '../api/useSearch';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { CollapseAllButton } from '../components/CollapseAllButton';
+import { FocusBanner } from '../components/FocusBanner';
+import { useFocusFilter } from '../hooks/useFocusFilter';
 import { useDragReorder } from '../components/useDragReorder';
 import { CategoryInput } from '../components/ItemSettings';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
@@ -12,7 +14,9 @@ import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import { PipelineTransferModal } from '../components/PipelineTransferModal';
 import { PipelineParamModal } from '../components/runtime/PipelineParamModal';
+import { RiskConfirmHost, useRiskConfirm } from '../components/RiskConfirmHost';
 import { EntityPreviewModal } from '../components/preview/EntityPreviewModal';
+import { notify } from '../components/NoticeHost';
 import { useI18n } from '../i18n';
 import {
   IconPipelines,
@@ -63,7 +67,8 @@ export function PipelinesPage() {
   const [view, setView] = useState<ViewMode>(() => loadViewMode('pipelines'));
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  const { results, search, active, clear } = useSearch();
+  const { results, search, active, clear } = useEntitySearch('pipeline');
+  const risk = useRiskConfirm();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadCollapsed('pipelines'));
   useEffect(() => {
     saveCollapsed('pipelines', collapsed);
@@ -88,20 +93,6 @@ export function PipelinesPage() {
 
   const [paramFor, setParamFor] = useState<PipelineDef | null>(null);
   const [paramList, setParamList] = useState<PipelineRequiredParam[]>([]);
-
-  const [notice, setNotice] = useState('');
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notify = (msg: string) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setNotice(msg);
-    noticeTimerRef.current = setTimeout(() => setNotice(''), 8000);
-  };
-  useEffect(
-    () => () => {
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    },
-    [],
-  );
 
   const load = async () => {
     try {
@@ -140,23 +131,33 @@ export function PipelinesPage() {
     r === 'high' ? tr('tools.riskHigh') : r === 'medium' ? tr('tools.riskMedium') : tr('tools.riskLow');
 
   // ---- 执行 ----
-  const doExecute = async (p: PipelineDef, args?: Record<string, string>) => {
+  const executePipelineNow = async (p: PipelineDef, args?: Record<string, string>) => {
     try {
       const res = await api.post<{ runId: string }>(`/api/pipelines/${p.id}/execute`, {
         args: args ?? {},
       });
       navigate(`/pipelines/${p.id}/runs/${res.runId}`);
     } catch (e) {
-      notify(tr('pipelines.startFailed', { message: (e as Error).message }));
+      notify(tr('pipelines.startFailed', { message: (e as Error).message }), 'error');
     }
   };
+  /** 执行前风险确认（§6.1 全局规范） */
+  const doExecute = (p: PipelineDef, args?: Record<string, string>) => {
+    risk.ask({
+      name: p.name,
+      risk: p.risk,
+      detail: tr('search.entity.pipeline'),
+      onConfirm: () => executePipelineNow(p, args),
+    });
+  };
+
   const handleRun = async (p: PipelineDef) => {
     if (hasMissingTool(p)) {
-      notify(tr('pipelines.toolMissingWarn'));
+      notify(tr('pipelines.toolMissingWarn'), 'warning');
       return;
     }
     if (!p.steps || p.steps.length === 0) {
-      notify(tr('pipelines.noStepsWarn'));
+      notify(tr('pipelines.noStepsWarn'), 'warning');
       return;
     }
     try {
@@ -168,7 +169,7 @@ export function PipelinesPage() {
       }
       void doExecute(p, {});
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -177,10 +178,10 @@ export function PipelinesPage() {
     const name = `${p.name} ${tr('tools.copySuffix')}`;
     try {
       await api.post(`/api/pipelines/${p.id}/duplicate`, { name });
-      notify(tr('pipelines.copiedToast', { name }));
+      notify(tr('pipelines.copiedToast', { name }), 'success');
       void load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
   const togglePin = async (p: PipelineDef) => {
@@ -188,7 +189,7 @@ export function PipelinesPage() {
       await api.put(`/api/pipelines/${p.id}`, { pinned: !p.pinned });
       void load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
   const toggleFav = async (p: PipelineDef) => {
@@ -196,7 +197,7 @@ export function PipelinesPage() {
       await api.put(`/api/pipelines/${p.id}`, { favorite: !p.favorite });
       void load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
   const handleDelete = async (p: PipelineDef) => {
@@ -205,7 +206,7 @@ export function PipelinesPage() {
       await api.del(`/api/pipelines/${p.id}`);
       void load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -255,10 +256,10 @@ export function PipelinesPage() {
     try {
       for (const id of ids) await api.del(`/api/pipelines/${id}`);
       exitBatchDelete();
-      notify(tr('pipelines.batchDeleted', { count: ids.length }));
+      notify(tr('pipelines.batchDeleted', { count: ids.length }), 'success');
       await load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
   const firstSelectedCategory =
@@ -271,10 +272,10 @@ export function PipelinesPage() {
       for (const id of [...batchSel]) await api.put(`/api/pipelines/${id}`, { category: name });
       const count = batchSel.size;
       exitBatchCategory();
-      notify(tr('pipelines.batchCategorized', { count, category: name }));
+      notify(tr('pipelines.batchCategorized', { count, category: name }), 'success');
       await load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
   const batchMode = batchDeleteMode || batchCategoryMode;
@@ -283,6 +284,8 @@ export function PipelinesPage() {
   const filtered = sortByPinned(
     active ? pipelines.filter((p) => results.some((r) => r.kind === 'pipeline' && r.id === p.id)) : pipelines,
   );
+  // 查找页 ?focus=<id>：只展示单条，跳过收藏/分类/拖拽
+  const focus = useFocusFilter(pipelines, { loading });
   const baseGroups = groupByCategory(filtered, {
     categoryOrder,
     respectPinned: !sortMode,
@@ -382,7 +385,7 @@ export function PipelinesPage() {
             ? () => toggleBatchSel(p.id)
             : sortMode
               ? undefined
-              : () => navigate(`/pipelines/${p.id}/edit`)
+              : () => setPreviewFor(p.id)
         }
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
@@ -454,7 +457,7 @@ export function PipelinesPage() {
             ? () => toggleBatchSel(p.id)
             : sortMode
               ? undefined
-              : () => navigate(`/pipelines/${p.id}/edit`)
+              : () => setPreviewFor(p.id)
         }
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
@@ -536,6 +539,17 @@ export function PipelinesPage() {
   return (
     <div className="page">
       <div className="toolbar">
+        <button className="btn small toolbar-create" onClick={() => navigate('/pipelines/new')}>
+          <IconPlus size={16} /> {tr('pipelines.createAction')}
+        </button>
+        <div className="toolbar-group toolbar-data">
+          <button className="btn small secondary" onClick={() => setTransfer('import')} title={tr('pipelines.importTitle')}>
+            <IconUpload size={15} /> <span className="btn-label">{tr('common.import')}</span>
+          </button>
+          <button className="btn small secondary" onClick={() => setTransfer('export')} disabled={pipelines.length === 0} title={tr('pipelines.exportTitle')}>
+            <IconDownload size={15} /> <span className="btn-label">{tr('common.export')}</span>
+          </button>
+        </div>
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
           {searchOpen ? (
@@ -563,7 +577,7 @@ export function PipelinesPage() {
         <FavToggleButton count={favorites.length} open={favOpen} onToggle={() => setFavOpen((v) => !v)} />
         <CollapseAllButton
           allCollapsed={allGroupsCollapsed}
-          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode}
+          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode || focus.active}
           onToggle={toggleAllGroups}
         />
         <div className="view-toggle" title={tr('common.toggleView')}>
@@ -590,17 +604,10 @@ export function PipelinesPage() {
             <>
               <div className="menu-backdrop" onClick={() => setToolbarMenuOpen(false)} />
               <div className="dropdown-menu">
-                <button onClick={() => { setToolbarMenuOpen(false); setTransfer('export'); }} disabled={pipelines.length === 0}>
-                  <IconDownload size={16} /> {tr('pipelines.exportTitle')}
-                </button>
-                <button onClick={() => { setToolbarMenuOpen(false); setTransfer('import'); }}>
-                  <IconUpload size={16} /> {tr('pipelines.importTitle')}
-                </button>
-                <div className="dropdown-sep" />
                 <button
                   className={sortMode ? 'active' : ''}
                   onClick={() => { setToolbarMenuOpen(false); sortMode ? exitSortMode() : setSortMode(true); }}
-                  disabled={active || filtered.length < 2}
+                  disabled={active || focus.active || filtered.length < 2}
                 >
                   <IconSort size={16} /> {sortMode ? tr('common.finishSort') : tr('common.reorder')}
                 </button>
@@ -624,7 +631,15 @@ export function PipelinesPage() {
         </div>
       </div>
 
-      {loading ? (
+      {focus.focusId && (
+        <FocusBanner name={focus.focused?.name} missing={focus.missing} onClear={focus.clear} />
+      )}
+
+      {focus.active ? (
+        <div className={view === 'card' ? 'grid' : 'list-view'}>
+          {focus.items.map((p) => (view === 'card' ? renderCard(p) : renderRow(p)))}
+        </div>
+      ) : loading ? (
         <div className="empty">
           <div className="empty-icon"><IconPipelines size={28} /></div>
           <div className="empty-title">{tr('common.loading')}</div>
@@ -742,10 +757,11 @@ export function PipelinesPage() {
         <PipelineTransferModal
           mode={transfer}
           pipelines={pipelines}
+          categoryOrder={categoryOrder}
           onClose={() => setTransfer(null)}
-          onDone={(msg) => {
+          onDone={(msg, kind = 'info') => {
             setTransfer(null);
-            notify(msg);
+            notify(msg, kind);
             void load();
             void loadCategoryOrder();
           }}
@@ -774,24 +790,7 @@ export function PipelinesPage() {
         />
       )}
 
-      {notice && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: 20,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(30,30,30,0.92)',
-            color: '#fff',
-            padding: '8px 16px',
-            borderRadius: 8,
-            zIndex: 2000,
-            maxWidth: '70vw',
-          }}
-        >
-          {notice}
-        </div>
-      )}
+      <RiskConfirmHost request={risk.request} onClose={risk.close} />
     </div>
   );
 }

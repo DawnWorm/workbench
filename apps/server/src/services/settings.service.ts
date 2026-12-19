@@ -2,13 +2,15 @@ import type { AgentSettings, Settings } from '@workbench/shared';
 import { AGENT_IDS, type AgentId } from '@workbench/shared';
 import { Store } from '../store/store.js';
 import { ValidationError } from '../errors.js';
+import { normalizeSearchSettings, withSearchDefaults } from './search.settings.js';
 
 /** 设置业务逻辑 */
 export class SettingsService {
   constructor(private readonly store: Store) {}
 
   get(): Settings {
-    return this.store.getSettings();
+    const current = this.store.getSettings();
+    return { ...current, search: withSearchDefaults(current) };
   }
 
   save(input: Partial<Settings>): Settings {
@@ -39,7 +41,11 @@ export class SettingsService {
       }
     }
 
+    // 查找与索引：目录存在性 / 根目录 / 嵌套去重 / 类型组 / OCR 联动 / 数值范围
+    const normalizedSearch = input.search !== undefined ? normalizeSearchSettings(input.search) : undefined;
+
     const next: Settings = { ...current, ...input };
+    if (normalizedSearch) next.search = normalizedSearch;
 
     // 运行时设置按语言深合并：只改 Python 时不能清掉 Node / Java 的配置
     if (input.runtime !== undefined) {

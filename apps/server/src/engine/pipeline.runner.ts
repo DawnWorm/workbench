@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Pipeline, ResolvedRuntime, Settings, Step } from '@workbench/shared';
+import { isInlineCodeStep } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
 import { applyStepVariant } from './step.variant.js';
 import { resolveRuntime } from '../services/runtime.resolver.js';
 import { preflightSteps } from '../services/shell.preflight.js';
+import { materializeInlineCode } from './inline.code.js';
 
 /** 步骤执行回调，用于驱动前端进度 */
 export interface StepObserver {
@@ -114,6 +116,8 @@ export class PipelineRunner {
   constructor(
     private readonly adapter: PlatformAdapter,
     private readonly logDir?: string,
+    /** 内联代码临时目录 manifest 路径（可选） */
+    private readonly inlineManifestPath?: string,
   ) {}
 
   async run(
@@ -206,7 +210,23 @@ export class PipelineRunner {
     onStepExit?: StepExitHandler,
   ): Promise<StepResult> {
     return new Promise((resolve) => {
-      const { cmd, args } = this.adapter.buildSpawnArgs(step, runtime, programArgs);
+      // 内联代码落临时文件后再拼装启动参数（与普通脚本文件一致）
+      let mat: ReturnType<typeof materializeInlineCode> = null;
+      let spawnStep = step;
+      let spawnRuntime = runtime;
+      if (runtime && isInlineCodeStep(step)) {
+        try {
+          mat = materializeInlineCode(step, runtime, { manifestPath: this.inlineManifestPath });
+          if (mat) {
+            spawnStep = mat.step;
+            spawnRuntime = mat.runtime;
+          }
+        } catch (err) {
+          resolve({ step, ok: false, output: '', error: (err as Error).message });
+          return;
+        }
+      }
+      const { cmd, args } = this.adapter.buildSpawnArgs(spawnStep, spawnRuntime, programArgs);
       const fullCommand = [cmd, ...args].join(' ');
 
       // 准备日志文件
@@ -243,6 +263,7 @@ export class PipelineRunner {
         }
       } catch (err) {
         spawnError = err as Error;
+        mat?.cleanup();
         logStream?.end();
         resolve({
           step,
@@ -257,6 +278,17 @@ export class PipelineRunner {
       const procKey = logPrefix ? `${logPrefix}:${step.name}` : step.name;
       this.backgroundProcesses.set(procKey, child);
       child.on('close', () => this.backgroundProcesses.delete(procKey));
+
+      // 内联代码临时目录清理：普通后台进程退出后清理；前台窗口无法跟踪真实进程，
+      // 延迟清理（manifest 启动 sweep 兜底）
+      if (mat) {
+        if (isForeground) {
+          const cleanupTimer = setTimeout(() => mat?.cleanup(), 10 * 60 * 1000);
+          cleanupTimer.unref?.();
+        } else {
+          child.on('close', () => mat?.cleanup());
+        }
+      }
 
       let output = '';
       const capture = (d: Buffer) => {
@@ -287,6 +319,7 @@ export class PipelineRunner {
           settled = true;
           if (timeoutTimer) clearTimeout(timeoutTimer);
           this.backgroundProcesses.delete(procKey);
+          mat?.cleanup();
           logStream?.end();
           resolve(result);
         };

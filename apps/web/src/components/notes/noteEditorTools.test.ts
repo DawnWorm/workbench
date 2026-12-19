@@ -67,6 +67,20 @@ import { applyEditorAction, embedFence, insertEmbed } from './noteEditorTools';
   assert.equal(res.text, '[链接文字](https://)');
 }
 
+// 代码块：有选区时保留选中内容并用围栏包裹（不替换）
+{
+  const res = applyEditorAction('前文\nconst a = 1;\nconst b = 2;\n后文', { start: 3, end: 28 }, 'codeblock');
+  assert.equal(res.text, '前文\n\n```\nconst a = 1;\nconst b = 2;\n```\n\n后文');
+  assert.equal(res.text.slice(res.selection.start, res.selection.end), 'const a = 1;\nconst b = 2;');
+}
+
+// 代码块：无选区时插入空块，光标在块内
+{
+  const res = applyEditorAction('', { start: 0, end: 0 }, 'codeblock');
+  assert.equal(res.text, '```\n\n```');
+  assert.deepEqual(res.selection, { start: 4, end: 4 });
+}
+
 // 嵌入围栏：与 embedParser 的键值格式一致
 assert.equal(embedFence('tool', 't-1', '构建工具'), '```wb-tool\nid=t-1\nname=构建工具\n```');
 assert.equal(embedFence('pipeline', 'p-1', '发布'), '```wb-pipeline\nid=p-1\nname=发布\n```');

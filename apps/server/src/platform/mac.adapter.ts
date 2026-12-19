@@ -18,6 +18,11 @@ export class MacAdapter implements PlatformAdapter {
     await execFileP('open', [path]);
   }
 
+  async revealInFolder(path: string): Promise<void> {
+    // `open -R` 在 Finder 中定位并选中该文件
+    await execFileP('open', ['-R', path]);
+  }
+
   async openUrl(url: string): Promise<void> {
     await execFileP('open', [url]);
   }

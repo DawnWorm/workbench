@@ -18,6 +18,7 @@ import { useI18n } from '../../i18n';
 import { notesApi } from '../../api/notes';
 import { AutoGrowTextarea } from '../AutoGrowTextarea';
 import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
+import { replaceEmbedFence } from '../markdown/embedParser';
 import { ToggleRow } from '../ItemSettings';
 import {
   IconClose,
@@ -44,6 +45,7 @@ import {
   listExecUnitVariants,
   materializeEntityBody,
   removeExecUnit,
+  stripExecComments,
   upsertExecUnit,
   type ExecVariants,
 } from './noteExecEditor';
@@ -310,9 +312,26 @@ export function NoteEditorView(props: NoteEditorViewProps) {
     ? scanLocalImageRefs(mergeEditing()).filter((ref) => !findDraftFile(draft.sourceFiles, ref))
     : [];
 
+  /** 保存嵌入卡片本地内容：只改笔记正文里的围栏，不回写原工具 / 流水线 */
+  const updateEmbedContent = (language: string, raw: string, content: string | undefined) => {
+    const base = mergeEditing();
+    const next = replaceEmbedFence(base, language, raw, content);
+    if (next === base) return;
+    setBlockEdit(null);
+    setBody(next);
+  };
+
   const preview = useMemo(
-    () => <EnhancedMarkdown text={body} resolveUrl={resolveNoteAssetUrl} />,
-    [body],
+    () => (
+      <EnhancedMarkdown
+        text={stripExecComments(body)}
+        resolveUrl={resolveNoteAssetUrl}
+        editableEmbeds
+        onUpdateEmbed={updateEmbedContent}
+      />
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [body, blockEdit],
   );
 
   /** 正文中的执行单元（用于结构化编辑入口） */
@@ -847,16 +866,20 @@ export function NoteEditorView(props: NoteEditorViewProps) {
         </label>
         <label className="step-field">
           <span className="step-label">{t('notes.fieldDescription')}</span>
-          <input
+          <textarea
+            className="note-desc-input"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={t('notes.descPlaceholder')}
+            rows={2}
           />
         </label>
         <div className="note-meta-grid">
-          <div className="note-meta-row">
+          <div className="step-field">
             <span className="step-label">{t('notes.fieldColor')}</span>
-            <NoteColorPicker value={color} onChange={setColor} />
+            <div className="note-color-control">
+              <NoteColorPicker value={color} onChange={setColor} />
+            </div>
           </div>
           <label className="step-field">
             <span className="step-label">{t('notes.fieldNotebook')}</span>
@@ -867,17 +890,17 @@ export function NoteEditorView(props: NoteEditorViewProps) {
               ))}
             </select>
           </label>
-          <div className="toggle-grid">
-            <ToggleRow icon="star" title={t('common.favorite')} checked={favorite} onChange={setFavorite} />
-            <ToggleRow icon="pin" title={t('common.pin')} checked={pinned} onChange={setPinned} />
-            <ToggleRow
-              icon="play"
-              title={t('notes.exec.toggle')}
-              desc={t('notes.exec.toggleDesc')}
-              checked={executable}
-              onChange={setExecutable}
-            />
-          </div>
+        </div>
+        <div className="toggle-grid note-toggle-grid">
+          <ToggleRow icon="star" title={t('common.favorite')} checked={favorite} onChange={setFavorite} />
+          <ToggleRow icon="pin" title={t('common.pin')} checked={pinned} onChange={setPinned} />
+          <ToggleRow
+            icon="play"
+            title={t('notes.exec.toggle')}
+            desc={t('notes.exec.toggleDesc')}
+            checked={executable}
+            onChange={setExecutable}
+          />
         </div>
       </div>
 
@@ -1077,8 +1100,10 @@ export function NoteEditorView(props: NoteEditorViewProps) {
                     title={t('notes.superEditHint')}
                   >
                     <EnhancedMarkdown
-                      text={withDefinitions(block.text, blockDoc.definitions)}
+                      text={withDefinitions(stripExecComments(block.text), blockDoc.definitions)}
                       resolveUrl={resolveNoteAssetUrl}
+                      editableEmbeds
+                      onUpdateEmbed={updateEmbedContent}
                     />
                   </div>
                 )}

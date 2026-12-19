@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { PipelineDef, PipelineScript } from '@workbench/shared';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
+import { groupByCategory } from './grouping';
+import type { NoticeKind } from './NoticeHost';
 import { IconClose } from './Icons';
 
 /** 去掉服务端只读字段，得到可分享的脚本对象 */
@@ -27,16 +29,18 @@ function pipelinePayload(p: PipelineDef, name = p.name) {
 export function PipelineTransferModal({
   mode,
   pipelines,
+  categoryOrder,
   onClose,
   onDone,
 }: {
   mode: 'export' | 'import';
   pipelines: PipelineDef[];
+  /** 分类展示顺序（与列表页一致）；未列出的分类按出现顺序追加 */
+  categoryOrder?: string[];
   onClose: () => void;
-  onDone: (message: string) => void;
+  onDone: (message: string, kind?: NoticeKind) => void;
 }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'export' | 'import'>(mode);
 
   // 导出
   const [sel, setSel] = useState<Set<string>>(() => new Set(pipelines.map((p) => p.id)));
@@ -48,12 +52,24 @@ export function PipelineTransferModal({
       return next;
     });
   const allSelected = pipelines.length > 0 && pipelines.every((p) => sel.has(p.id));
+  const groups = useMemo(
+    () => groupByCategory(pipelines, { categoryOrder, uncategorizedLabel: t('item.uncategorized') }),
+    [pipelines, categoryOrder, t],
+  );
+  const toggleGroup = (items: PipelineDef[], checked: boolean) =>
+    setSel((prev) => {
+      const next = new Set(prev);
+      for (const p of items) {
+        if (checked) next.add(p.id);
+        else next.delete(p.id);
+      }
+      return next;
+    });
 
   const doExport = () => {
-    const chosen = pipelines.filter((p) => sel.has(p.id));
-    const list = chosen.length > 0 ? chosen : pipelines;
+    const list = pipelines.filter((p) => sel.has(p.id));
     if (list.length === 0) {
-      onDone(t('pipelines.noSelection'));
+      onDone(t('pipelines.noSelection'), 'warning');
       return;
     }
     const doc = {
@@ -69,7 +85,7 @@ export function PipelineTransferModal({
     a.download = `workbench-pipelines-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    onDone(t('pipelines.exportSuccess', { count: list.length }));
+    onDone(t('pipelines.exportSuccess', { count: list.length }), 'success');
   };
 
   // 导入
@@ -88,13 +104,13 @@ export function PipelineTransferModal({
     try {
       parsed = JSON.parse(importText);
     } catch {
-      onDone(t('pipelines.invalidFormat'));
+      onDone(t('pipelines.invalidFormat'), 'error');
       return;
     }
     const doc = parsed as { pipelines?: unknown[] };
     const list = Array.isArray(parsed) ? parsed : doc?.pipelines;
     if (!Array.isArray(list) || list.length === 0) {
-      onDone(t('pipelines.invalidFormat'));
+      onDone(t('pipelines.invalidFormat'), 'error');
       return;
     }
     const existing = new Set(pipelines.map((p) => p.name));
@@ -119,9 +135,9 @@ export function PipelineTransferModal({
         });
         count += 1;
       }
-      onDone(t('pipelines.importSuccess', { count }));
+      onDone(t('pipelines.importSuccess', { count }), 'success');
     } catch (e) {
-      onDone(t('pipelines.importFail', { message: (e as Error).message }));
+      onDone(t('pipelines.importFail', { message: (e as Error).message }), 'error');
     } finally {
       setBusy(false);
     }
@@ -131,28 +147,13 @@ export function PipelineTransferModal({
     <div className="modal-overlay">
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>{tab === 'export' ? t('pipelines.exportTitle') : t('pipelines.importTitle')}</h3>
+          <h3>{mode === 'export' ? t('pipelines.exportTitle') : t('pipelines.importTitle')}</h3>
           <button className="icon-btn" onClick={onClose} title={t('common.close')}>
             <IconClose size={18} />
           </button>
         </div>
 
-        <div className="transfer-tabs">
-          <button
-            className={`mode-btn ${tab === 'export' ? 'active' : ''}`}
-            onClick={() => setTab('export')}
-          >
-            {t('pipelines.exportTitle')}
-          </button>
-          <button
-            className={`mode-btn ${tab === 'import' ? 'active' : ''}`}
-            onClick={() => setTab('import')}
-          >
-            {t('pipelines.importTitle')}
-          </button>
-        </div>
-
-        {tab === 'export' ? (
+        {mode === 'export' ? (
           <div className="form">
             <div className="field-hint">{t('pipelines.exportDesc')}</div>
             <div className="transfer-toolbar">
@@ -169,12 +170,34 @@ export function PipelineTransferModal({
               <span className="field-hint">{t('pipelines.batchSelected', { count: sel.size })}</span>
             </div>
             <div className="transfer-list">
-              {pipelines.map((p) => (
-                <label key={p.id} className="remember-row">
-                  <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggleSel(p.id)} />
-                  {p.name}
-                </label>
-              ))}
+              {groups.map((g) => {
+                const count = g.items.filter((p) => sel.has(p.id)).length;
+                const all = count > 0 && count === g.items.length;
+                return (
+                  <div className="transfer-group" key={g.key}>
+                    <label className="transfer-group-head">
+                      <input
+                        type="checkbox"
+                        checked={all}
+                        ref={(el) => {
+                          if (el) el.indeterminate = count > 0 && !all;
+                        }}
+                        onChange={(e) => toggleGroup(g.items, e.target.checked)}
+                      />
+                      <span>{g.label}</span>
+                      <span className="field-hint">{count}/{g.items.length}</span>
+                    </label>
+                    <div className="transfer-group-items">
+                      {g.items.map((p) => (
+                        <label key={p.id} className="transfer-item">
+                          <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggleSel(p.id)} />
+                          <span>{p.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -204,7 +227,7 @@ export function PipelineTransferModal({
 
         <div className="modal-footer">
           <button className="btn secondary" onClick={onClose}>{t('common.cancel')}</button>
-          {tab === 'export' ? (
+          {mode === 'export' ? (
             <button className="btn" onClick={doExport}>{t('pipelines.exportAction')}</button>
           ) : (
             <button className="btn" onClick={() => void doImport()} disabled={busy}>

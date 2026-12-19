@@ -8,6 +8,7 @@ import type {
   Tool,
   ToolRuntimeOverride,
 } from '@workbench/shared';
+import { isInlineCodeStep } from '@workbench/shared';
 import { RuntimeError } from '../errors.js';
 import { assertInterpreterExists, detectInterpreter } from './runtime.detector.js';
 
@@ -67,7 +68,10 @@ export async function resolveRuntime(input: ResolveInput): Promise<ResolvedRunti
     kind === 'shell'
       ? undefined
       : (config?.interpreter ?? step?.runtime?.interpreter ?? lang?.interpreters?.[kind]);
-  const entry = config?.entry ?? step?.runtime?.entry ?? step?.command ?? '';
+  // 内联代码的 command 是源码，不能当作入口路径
+  const inlineCode = step ? isInlineCodeStep(step) : false;
+  const entry =
+    config?.entry ?? step?.runtime?.entry ?? (inlineCode ? '' : step?.command ?? '');
 
   let interpreter: string;
   let version: string | undefined = config?.version ?? step?.runtime?.version;
@@ -79,7 +83,8 @@ export async function resolveRuntime(input: ResolveInput): Promise<ResolvedRunti
       interpreter = preferred;
     } else {
       const detected = await detectInterpreter(kind, {
-        scriptPath: entry || step?.command,
+        // 内联代码不拿整段源码当路径影响版本探测
+        scriptPath: inlineCode ? undefined : entry || step?.command,
         desiredVersion: lang?.versions?.[kind as 'node' | 'python'],
       });
       if (!detected) {
@@ -125,7 +130,10 @@ export async function resolveRuntime(input: ResolveInput): Promise<ResolvedRunti
     classpath: expandAll(classpath),
     modulePath: expandAll(modulePath),
     entry: interpolate(entry, ctx),
-    entryKind: config?.entryKind ?? step?.runtime?.entryKind ?? (kind === 'java' ? inferEntryKind(entry) : undefined),
+    entryKind:
+      config?.entryKind ??
+      step?.runtime?.entryKind ??
+      (!inlineCode && kind === 'java' ? inferEntryKind(entry) : undefined),
     env: expandedEnv,
     version,
   };

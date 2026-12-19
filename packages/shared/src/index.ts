@@ -3,7 +3,11 @@
 // 可执行笔记：执行域类型与解析器（前后端唯一实现）
 export * from './note-exec';
 
+// 查找功能：统一检索类型与纯函数契约（前后端唯一实现）
+export * from './search';
+
 import type { ExecLanguage } from './note-exec';
+import type { IndexStatus, SearchSettings } from './search';
 
 /** 步骤来源类型 */
 export type StepType = 'script-file' | 'inline';
@@ -16,6 +20,39 @@ export type RuntimeKind = 'shell' | 'python' | 'node' | 'java';
 
 /** Java 入口形态 */
 export type JavaEntryKind = 'source' | 'jar' | 'class' | 'module';
+
+/** 内置步骤类型（PipelineStep.kind 仍保持 string，以兼容扩展） */
+export type BuiltinStepKind = 'script' | 'open' | 'app' | 'bookmark';
+
+/** open 步骤目标：文件夹走系统文件管理器，文件才启用「打开方式」能力 */
+export type OpenTarget = 'folder' | 'file';
+
+/** open 步骤配置 */
+export interface OpenStepConfig {
+  target: OpenTarget;
+  /** 目标路径（文件或文件夹），支持 {{WB_HOME}} / ${WB_HOME} */
+  path: string;
+  /** 自定义打开方式（仅 target='file' 有效；缺省走系统默认） */
+  openWith?: string;
+  /** 打开方式候选（配置期探测后落库，供执行期直接使用） */
+  openWithOptions?: { label: string; command: string }[];
+  /** 打开策略（仅 target='file' 有效）：ask=无默认时挂起询问（默认）；fail=直接失败 */
+  openPolicy?: 'ask' | 'fail';
+}
+
+/** app 步骤配置 */
+export interface AppStepConfig {
+  /** 应用标识：mac=bundleId 或 .app 路径，win=exe 路径，linux=.desktop 名 */
+  appId: string;
+  /** 展示名快照（可选） */
+  displayName?: string;
+}
+
+/** bookmark 步骤配置 */
+export interface BookmarkStepConfig {
+  /** 仅允许 http / https */
+  url: string;
+}
 
 /**
  * 运行时配置。
@@ -197,6 +234,13 @@ export interface PipelineStep {
   scripts: PipelineScript[];
   /** 预留：非 script 类型的专属配置 */
   config?: Record<string, unknown>;
+  /** 步骤失败策略（非脚本步骤使用；缺省 abort） */
+  onFail?: OnFailType;
+}
+
+/** 是否为语言内联代码步骤（shell 内联命令不算） */
+export function isInlineCodeStep(step: Step): boolean {
+  return step.type === 'inline' && (step.runtime?.kind ?? 'shell') !== 'shell';
 }
 
 /** 流水线实体 */
@@ -218,7 +262,13 @@ export interface PipelineDef {
 export type PipelineRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 /** 步骤 / 脚本执行单元状态 */
-export type PipelineUnitStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type PipelineUnitStatus =
+  | 'pending'
+  | 'running'
+  | 'awaitingInput'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
 
 /** 单个脚本执行记录 */
 export interface PipelineScriptRun {
@@ -231,6 +281,8 @@ export interface PipelineScriptRun {
   error?: string;
   /** 日志文件绝对路径 */
   logPath?: string;
+  /** 只读：非脚本步骤的虚拟动作（scriptId = step.id），读取方不得按脚本表反查 */
+  virtual?: boolean;
 }
 
 /** 单个步骤执行记录 */
@@ -273,6 +325,14 @@ export interface PipelineRunProgress {
   step?: PipelineStepRun;
   /** 日志增量（仅在有新增行时携带） */
   log?: { stepId: string; scriptId: string; line: string };
+}
+
+/** 执行期需要用户选择打开方式（挂起等待） */
+export interface PipelineOpenWithRequest {
+  runId: string;
+  stepId: string;
+  scriptId: string;
+  options: { label: string; command: string }[];
 }
 
 /** 执行前需用户填写的参数 */
@@ -493,6 +553,8 @@ export interface Settings {
   agent?: AgentSettings;
   /** 界面语言 */
   language?: UILanguage;
+  /** 查找与索引（默认检索目录 / 内容检索开关 / 索引清单） */
+  search?: SearchSettings;
 }
 
 /** 界面语言 */
@@ -572,7 +634,9 @@ export type WsEvent =
   | { type: 'status'; payload: ModuleStatus }
   | { type: 'hello'; payload: { serverTime: number } }
   | { type: 'tool.batch'; payload: ToolBatchProgress }
-  | { type: 'pipeline.run'; payload: PipelineRunProgress };
+  | { type: 'pipeline.run'; payload: PipelineRunProgress }
+  | { type: 'pipeline.openWithRequired'; payload: PipelineOpenWithRequest }
+  | { type: 'search.index.progress'; payload: IndexStatus };
 
 /** 搜索查询参数 */
 export interface SearchQuery {

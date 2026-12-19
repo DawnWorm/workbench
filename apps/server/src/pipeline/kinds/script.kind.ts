@@ -1,5 +1,10 @@
 import fs from 'node:fs';
-import type { PipelineStep, ResolvedRuntime, Runtime, Step } from '@workbench/shared';
+import {
+  isInlineCodeStep,
+  type PipelineStep,
+  type ResolvedRuntime,
+  type Step,
+} from '@workbench/shared';
 import { ValidationError } from '../../errors.js';
 import { validateParamSchema } from '../../services/param.validator.js';
 import { injectParams } from '../../services/param.inject.js';
@@ -7,6 +12,8 @@ import { preflightSteps } from '../../services/shell.preflight.js';
 import { resolveRuntime, resolveForTool } from '../../services/runtime.resolver.js';
 import { resolveHomePath, applyHomeToPipeline } from '../../services/home.variable.js';
 import { applyStepVariant, applyPipelineVariants } from '../../engine/step.variant.js';
+import { normalizeRuntimeStep } from '../../engine/step.normalize.js';
+import { materializeInlineCode } from '../../engine/inline.code.js';
 import type { KindDeps, PipelineAction, StepKindHandler } from './registry.js';
 
 /**
@@ -14,18 +21,7 @@ import type { KindDeps, PipelineAction, StepKindHandler } from './registry.js';
  * 工具链路已下线平台变体，流水线内联脚本仍支持导入/接口传入的变体生效。
  */
 function normalizeInlineStep(step: Step): Step {
-  const rest = { ...step };
-  const kind = rest.runtime?.kind ?? 'shell';
-  if (kind === 'shell') return { ...rest, runtime: undefined };
-  const entry = rest.runtime?.entry?.trim();
-  if (!entry) {
-    throw new ValidationError(`sys:stepEntryRequired:${JSON.stringify({ p1: rest.name || '' })}`);
-  }
-  const runtime: Runtime = { kind, entry };
-  if (kind === 'java' && rest.runtime?.entryKind) runtime.entryKind = rest.runtime.entryKind;
-  if (rest.runtime?.interpreter) runtime.interpreter = rest.runtime.interpreter;
-  if (rest.runtime?.version) runtime.version = rest.runtime.version;
-  return { ...rest, type: 'script-file', command: entry, runtime };
+  return normalizeRuntimeStep(step, { preserveVariants: true });
 }
 
 /** 清理 Java @argfile 临时目录（best-effort） */
@@ -75,6 +71,13 @@ export function createScriptKindHandler(): StepKindHandler {
       return { ...step, scripts };
     },
 
+    describe(step: PipelineStep) {
+      return (step.scripts ?? []).map((script) => ({
+        scriptId: script.id,
+        label: script.label || script.toolId || script.id,
+      }));
+    },
+
     async resolve(step: PipelineStep, deps: KindDeps): Promise<PipelineAction[]> {
       return (step.scripts ?? []).map((script): PipelineAction => {
         let handle: { kill(): void } | undefined;
@@ -107,6 +110,8 @@ export function createScriptKindHandler(): StepKindHandler {
                 return { ok: false, error: (err as Error).message };
               }
 
+              const codeStep = isInlineCodeStep(stepForRun);
+              const templateStyle = codeStep ? 'mustache' : 'both';
               const injected = injectParams({
                 steps: [stepForRun],
                 params: script.params,
@@ -114,13 +119,24 @@ export function createScriptKindHandler(): StepKindHandler {
                 firstStepType: stepForRun.type,
                 baseEnv: runtime.env,
                 runtimeKind: runtime.kind,
+                templateStyle,
               });
-              const finalStep = applyHomeToPipeline(injected.pipeline, home).steps[0];
+              const finalStep = applyHomeToPipeline(injected.pipeline, home, templateStyle).steps[0];
               const timeoutMs = (stepForRun.timeout ?? 0) > 0 ? (stepForRun.timeout ?? 0) * 1000 : 0;
+              let materialized;
+              try {
+                materialized = materializeInlineCode(finalStep, runtime, {
+                  manifestPath: deps.inlineManifestPath,
+                  runId: ctx.runId,
+                });
+              } catch (err) {
+                cleanupArgDir(injected.argDir);
+                return { ok: false, error: (err as Error).message };
+              }
               try {
                 const result = await deps.runner.run({
-                  step: finalStep,
-                  runtime,
+                  step: materialized?.step ?? finalStep,
+                  runtime: materialized?.runtime ?? runtime,
                   cwd: finalStep.cwd,
                   programArgs: injected.programArgs,
                   env: injected.env,
@@ -133,6 +149,7 @@ export function createScriptKindHandler(): StepKindHandler {
                 });
                 return { ok: result.ok, exitCode: result.exitCode, error: result.error };
               } finally {
+                materialized?.cleanup();
                 cleanupArgDir(injected.argDir);
               }
             }

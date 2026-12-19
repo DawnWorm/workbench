@@ -4,6 +4,7 @@ import {
   listExecUnitVariants,
   materializeEntityBody,
   removeExecUnit,
+  stripExecComments,
   upsertExecUnit,
 } from './noteExecEditor';
 
@@ -114,6 +115,22 @@ const unit: NoteExecUnit = {
   assert.ok(body.includes('name="构建"'));
   const variants = listExecUnitVariants(body, 't1');
   assert.equal(variants.any, '### 构建\n说明\n- 步骤');
+}
+
+// 预览渲染：wb-exec 机器注释整行去除，正文保留
+{
+  const body = [
+    '## 更新代码',
+    '',
+    '<!-- wb-exec id=u1 condition=platform:any entity=tool:t1 name="更新" -->',
+    '### 更新',
+    '说明文字',
+    '- 更新代码',
+  ].join('\n');
+  const cleaned = stripExecComments(body);
+  assert.ok(!cleaned.includes('wb-exec'));
+  assert.ok(cleaned.includes('### 更新'));
+  assert.ok(cleaned.includes('说明文字'));
 }
 
 console.log('noteExecEditor.test: OK');

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PipelineRun, PipelineRunProgress, WsEvent } from '@workbench/shared';
+import type {
+  PipelineOpenWithRequest,
+  PipelineRun,
+  PipelineRunProgress,
+  WsEvent,
+} from '@workbench/shared';
 import { api } from './client';
 import { applyProgressToRun } from './pipelineRunReducer';
 
@@ -25,6 +30,8 @@ export function usePipelineRun() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [wsDown, setWsDown] = useState(false);
+  /** 执行期挂起：等待用户选择打开方式 */
+  const [openWithRequest, setOpenWithRequest] = useState<PipelineOpenWithRequest | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const runIdRef = useRef<string | null>(null);
@@ -54,6 +61,7 @@ export function usePipelineRun() {
       }
 
       if (p.status !== 'running') {
+        setOpenWithRequest(null);
         closeSocket();
         // 终态后拉一次快照，确保状态完整
         void api
@@ -82,6 +90,11 @@ export function usePipelineRun() {
       } catch {
         return;
       }
+      if (msg.type === 'pipeline.openWithRequired') {
+        if (runIdRef.current && msg.payload.runId !== runIdRef.current) return;
+        setOpenWithRequest(msg.payload);
+        return;
+      }
       if (msg.type !== 'pipeline.run') return;
       const p = msg.payload;
       // runId 尚未确定时先缓冲
@@ -101,12 +114,26 @@ export function usePipelineRun() {
       setLoading(true);
       setError('');
       setLogs({});
+      setOpenWithRequest(null);
       try {
         const snapshot = await api.get<PipelineRun>(`/api/pipelines/runs/${runId}`);
         runRef.current = snapshot;
         setRun(snapshot);
         if (snapshot.status === 'running') {
           connect();
+          // 补拉可能已错过的挂起请求（事件先于页面连接到达时）
+          if (snapshot.steps.some((s) => s.scripts.some((sc) => sc.status === 'awaitingInput'))) {
+            void api
+              .get<PipelineOpenWithRequest | null>(
+                `/api/pipelines/runs/${runId}/pending-input`,
+              )
+              .then((req) => {
+                if (req) setOpenWithRequest(req);
+              })
+              .catch(() => {
+                /* 忽略 */
+              });
+          }
           const buffered = bufferRef.current;
           bufferRef.current = [];
           for (const p of buffered) {
@@ -127,6 +154,7 @@ export function usePipelineRun() {
     async (pipelineId: string, args?: Record<string, string>): Promise<string> => {
       bufferRef.current = [];
       setLogs({});
+      setOpenWithRequest(null);
       setError('');
       connect();
       const res = await api.post<{ runId: string }>(`/api/pipelines/${pipelineId}/execute`, {
@@ -174,5 +202,31 @@ export function usePipelineRun() {
     [],
   );
 
-  return { run, logs, loading, error, wsDown, attach, start, cancel, fetchStepLogs };
+  /** 提交执行期打开方式选择（恢复挂起动作） */
+  const provideOpenWith = useCallback(
+    async (choice: string) => {
+      const req = openWithRequest;
+      if (!req) return;
+      setOpenWithRequest(null);
+      await api.post(`/api/pipelines/runs/${req.runId}/input`, {
+        scriptId: req.scriptId,
+        choice,
+      });
+    },
+    [openWithRequest],
+  );
+
+  return {
+    run,
+    logs,
+    loading,
+    error,
+    wsDown,
+    openWithRequest,
+    provideOpenWith,
+    attach,
+    start,
+    cancel,
+    fetchStepLogs,
+  };
 }

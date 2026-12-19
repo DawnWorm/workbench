@@ -55,6 +55,23 @@ export function registerPipelineRoutes(
     async (req) => pipelineRunService.cancel(req.params.runId),
   );
 
+  // 执行期挂起输入（打开方式选择）：恢复等待中的动作
+  app.post<{ Params: { runId: string }; Body: { scriptId?: string; choice?: string } }>(
+    '/api/pipelines/runs/:runId/input',
+    async (req) => {
+      const scriptId = req.body?.scriptId?.trim();
+      const choice = req.body?.choice?.trim();
+      if (!scriptId || !choice) throw new ValidationError('sys:openWithInputRequired');
+      return pipelineRunService.provideInput(req.params.runId, scriptId, choice);
+    },
+  );
+
+  // 页面重连后补拉当前挂起请求
+  app.get<{ Params: { runId: string } }>(
+    '/api/pipelines/runs/:runId/pending-input',
+    async (req) => pipelineRunService.getPendingInput(req.params.runId),
+  );
+
   // A3 详情（带可用性标记）
   app.get<{ Params: { id: string } }>('/api/pipelines/:id', async (req) => {
     return pipelineService.getView(req.params.id);

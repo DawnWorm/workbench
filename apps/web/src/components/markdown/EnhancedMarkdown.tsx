@@ -13,6 +13,10 @@ export interface EnhancedMarkdownProps {
   className?: string;
   /** 可选：渲染前重写 URL（如笔记图片 assets/ → /api/notes/assets/）；不传保持默认行为 */
   resolveUrl?: (url: string) => string;
+  /** 嵌入卡片是否允许本地编辑内容（笔记编辑态开启） */
+  editableEmbeds?: boolean;
+  /** 保存嵌入卡片的本地内容；content 为 undefined 表示恢复实体原内容 */
+  onUpdateEmbed?: (language: string, raw: string, content: string | undefined) => void;
 }
 
 /**
@@ -24,6 +28,8 @@ export function EnhancedMarkdown({
   allowExecute = false,
   className,
   resolveUrl,
+  editableEmbeds = false,
+  onUpdateEmbed,
 }: EnhancedMarkdownProps) {
   if (!text.trim()) return null;
 
@@ -37,7 +43,14 @@ export function EnhancedMarkdown({
       if (match) {
         const spec = parseEmbedFence(match[1], raw);
         if (!spec) return <EmbedFallback kind="missing-id" />;
-        return <EmbeddedEntityCard spec={spec} allowExecute={allowExecute} />;
+        return (
+          <EmbeddedEntityCard
+            spec={spec}
+            allowExecute={allowExecute}
+            editable={editableEmbeds && Boolean(onUpdateEmbed)}
+            onSaveContent={onUpdateEmbed ? (content) => onUpdateEmbed(match[1], raw, content) : undefined}
+          />
+        );
       }
       return <CodeBlock text={raw} className={code.props.className} />;
     }

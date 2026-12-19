@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { NoteExecSession, NoteExecStartInput } from '@workbench/shared';
 import { translateSys, useI18n } from '../../i18n';
-import { IconHistory, IconPlay, IconStop } from '../Icons';
+import { IconHistory, IconPlay, IconShield, IconStop } from '../Icons';
 
 export interface NoteExecPanelProps {
   noteId: string;
@@ -11,10 +11,11 @@ export interface NoteExecPanelProps {
   onOpenHistory?: () => void;
 }
 
-/** 整篇执行面板：执行/取消、失败策略、会话状态与单元汇总、历史入口 */
+/** 整篇执行面板：执行/取消、失败策略（图标菜单）、会话状态与单元汇总、历史入口 */
 export function NoteExecPanel({ noteId, session, onStart, onCancel, onOpenHistory }: NoteExecPanelProps) {
   const { t } = useI18n();
   const [onFail, setOnFail] = useState<'abort' | 'continue'>('abort');
+  const [policyOpen, setPolicyOpen] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
@@ -40,6 +41,9 @@ export function NoteExecPanel({ noteId, session, onStart, onCancel, onOpenHistor
   };
 
   const running = session?.status === 'running';
+  const policyLabel = `${t('notes.exec.onFailLabel')}：${
+    onFail === 'abort' ? t('notes.exec.onFailAbort') : t('notes.exec.onFailContinue')
+  }`;
   const counts = (session?.units ?? []).reduce<Record<string, number>>((acc, unit) => {
     acc[unit.status] = (acc[unit.status] ?? 0) + 1;
     return acc;
@@ -55,29 +59,81 @@ export function NoteExecPanel({ noteId, session, onStart, onCancel, onOpenHistor
           </span>
         )}
         <div className="toolbar-spacer" />
-        <label className="exec-fail-select">
-          <span className="field-hint">{t('notes.exec.onFailLabel')}</span>
-          <select
-            value={onFail}
+        <div className="menu-anchor">
+          <button
+            type="button"
+            className={`btn secondary small icon exec-policy-btn ${policyOpen ? 'active' : ''}`}
+            title={policyLabel}
+            aria-label={policyLabel}
+            aria-haspopup="menu"
+            aria-expanded={policyOpen}
             disabled={running}
-            onChange={(e) => setOnFail(e.target.value === 'continue' ? 'continue' : 'abort')}
+            onClick={() => setPolicyOpen((v) => !v)}
           >
-            <option value="abort">{t('notes.exec.onFailAbort')}</option>
-            <option value="continue">{t('notes.exec.onFailContinue')}</option>
-          </select>
-        </label>
+            <IconShield size={15} />
+          </button>
+          {policyOpen && (
+            <>
+              <div className="menu-backdrop" onClick={() => setPolicyOpen(false)} />
+              <div className="dropdown-menu exec-policy-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={onFail === 'abort'}
+                  className={onFail === 'abort' ? 'active' : ''}
+                  onClick={() => {
+                    setOnFail('abort');
+                    setPolicyOpen(false);
+                  }}
+                >
+                  {t('notes.exec.onFailAbort')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={onFail === 'continue'}
+                  className={onFail === 'continue' ? 'active' : ''}
+                  onClick={() => {
+                    setOnFail('continue');
+                    setPolicyOpen(false);
+                  }}
+                >
+                  {t('notes.exec.onFailContinue')}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
         {onOpenHistory && (
-          <button type="button" className="btn secondary small" onClick={onOpenHistory}>
-            <IconHistory size={14} /> {t('notes.exec.history')}
+          <button
+            type="button"
+            className="btn secondary small icon"
+            onClick={onOpenHistory}
+            title={t('notes.exec.history')}
+            aria-label={t('notes.exec.history')}
+          >
+            <IconHistory size={15} />
           </button>
         )}
         {running ? (
-          <button type="button" className="btn secondary small" onClick={() => void stop()}>
-            <IconStop size={14} /> {t('notes.exec.cancel')}
+          <button
+            type="button"
+            className="btn secondary small icon"
+            onClick={() => void stop()}
+            title={t('notes.exec.cancel')}
+            aria-label={t('notes.exec.cancel')}
+          >
+            <IconStop size={15} />
           </button>
         ) : (
-          <button type="button" className="btn primary small" onClick={() => void run()}>
-            <IconPlay size={14} /> {t('notes.exec.runAll')}
+          <button
+            type="button"
+            className="btn primary small icon"
+            onClick={() => void run()}
+            title={t('notes.exec.runAll')}
+            aria-label={t('notes.exec.runAll')}
+          >
+            <IconPlay size={15} />
           </button>
         )}
       </div>

@@ -14,6 +14,8 @@ export function preflightSteps(
 ): string | undefined {
   const isWin = platform === 'win32';
   for (const step of steps) {
+    // 语言运行时的解释器存在性由 resolveRuntime 保证，不做 shell 预检
+    if ((step.runtime?.kind ?? 'shell') !== 'shell') continue;
     const lower = (step.command ?? '').toLowerCase();
     const isScript = step.type === 'script-file';
 

@@ -157,3 +157,11 @@ export function listExecUnitVariants(body: string, unitId: string): ExecVariants
   }
   return out;
 }
+
+/**
+ * 预览渲染用：去掉 `<!-- wb-exec ... -->` 机器注释行（只影响显示，不改正文源码）。
+ * 注释可能跨行，这里按整块匹配 `<!-- ... -->` 并移除。
+ */
+export function stripExecComments(body: string): string {
+  return body.replace(/^[ \t]*<!--\s*wb-exec\b[\s\S]*?-->[ \t]*\r?\n?/gm, '');
+}

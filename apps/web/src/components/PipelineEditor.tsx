@@ -68,8 +68,9 @@ export function PipelineEditor({
       {steps.map((s, i) => {
         const kind: RuntimeKind = s.runtime?.kind ?? 'shell';
         const isLang = kind !== 'shell';
+        const isInline = s.type === 'inline';
         const entryKind: JavaEntryKind = s.runtime?.entryKind ?? 'source';
-        const entry = s.runtime?.entry ?? (isLang ? s.command : '');
+        const entry = s.runtime?.entry ?? '';
         const interpreter = s.runtime?.interpreter;
 
         const switchKind = (next: RuntimeKind) => {
@@ -77,12 +78,59 @@ export function PipelineEditor({
             onChange({ runtime: undefined }, i);
             return;
           }
-          const nextEntry = isLang ? (s.runtime?.entry ?? '') : s.type === 'script-file' ? s.command : '';
+          if (s.type === 'inline') {
+            onChange(
+              {
+                type: 'inline',
+                runtime: { kind: next, ...(interpreter ? { interpreter } : {}) },
+              },
+              i,
+            );
+            return;
+          }
+          const nextEntry = isLang ? (s.runtime?.entry ?? '') : '';
           onChange(
             {
               type: 'script-file',
               command: nextEntry,
-              runtime: { kind: next, entry: nextEntry, ...(next === 'java' ? { entryKind } : {}) },
+              runtime: {
+                kind: next,
+                entry: nextEntry,
+                ...(next === 'java' ? { entryKind } : {}),
+                ...(interpreter ? { interpreter } : {}),
+              },
+            },
+            i,
+          );
+        };
+
+        const switchSource = (next: Step['type']) => {
+          if (next === s.type) return;
+          if (next === 'inline') {
+            // 切到内联代码：清空 command，避免把路径当成代码执行
+            onChange(
+              {
+                type: 'inline',
+                command: '',
+                runtime: isLang ? { kind, ...(interpreter ? { interpreter } : {}) } : undefined,
+              },
+              i,
+            );
+            return;
+          }
+          const nextEntry = isLang ? (s.runtime?.entry ?? '') : '';
+          onChange(
+            {
+              type: 'script-file',
+              command: nextEntry,
+              runtime: isLang
+                ? {
+                    kind,
+                    entry: nextEntry,
+                    ...(kind === 'java' ? { entryKind } : {}),
+                    ...(interpreter ? { interpreter } : {}),
+                  }
+                : undefined,
             },
             i,
           );
@@ -101,6 +149,13 @@ export function PipelineEditor({
             },
             i,
           );
+
+        const codePlaceholder =
+          kind === 'python'
+            ? t('pipeline.codePlaceholderPython')
+            : kind === 'node'
+              ? t('pipeline.codePlaceholderNode')
+              : t('pipeline.codePlaceholderJava');
 
         return (
           <div className="step-card" key={i}>
@@ -136,7 +191,34 @@ export function PipelineEditor({
                 />
               </label>
 
-              {isLang ? (
+              <label className="step-field step-field-type">
+                <span className="step-label">{t('pipeline.sourceLabel')}</span>
+                <select
+                  value={s.type}
+                  onChange={(e) => switchSource(e.target.value as Step['type'])}
+                >
+                  <option value="script-file">{t('pipeline.sourceFile')}</option>
+                  <option value="inline">
+                    {isLang ? t('pipeline.sourceInline') : t('pipeline.typeInline')}
+                  </option>
+                </select>
+              </label>
+
+              {isLang && isInline && (
+                <div className="step-field step-field-grow">
+                  <span className="step-label">{t('pipeline.labelCode')}</span>
+                  <AutoGrowTextarea
+                    className="code-input"
+                    placeholder={codePlaceholder}
+                    value={s.command}
+                    minRows={6}
+                    maxHeight={320}
+                    onChange={(e) => onChange({ command: e.target.value }, i)}
+                  />
+                </div>
+              )}
+
+              {isLang && !isInline && (
                 <>
                   {kind === 'java' && (
                     <label className="step-field step-field-type">
@@ -181,41 +263,38 @@ export function PipelineEditor({
                       />
                     )}
                   </label>
-
-                  <label className="step-field step-field-env">
-                    <span className="step-label">{t('pipeline.labelEnv')}</span>
-                    <RuntimeSelect
-                      kind={kind}
-                      value={interpreter}
-                      onChange={(p) =>
-                        onChange(
-                          {
-                            runtime: {
-                              kind,
-                              entry,
-                              ...(kind === 'java' ? { entryKind } : {}),
-                              ...(p ? { interpreter: p } : {}),
-                            },
-                          },
-                          i,
-                        )
-                      }
-                    />
-                  </label>
                 </>
-              ) : (
-                <>
-                  <label className="step-field step-field-type">
-                    <span className="step-label">{t('pipeline.labelKind')}</span>
-                    <select
-                      value={s.type}
-                      onChange={(e) => onChange({ type: e.target.value as Step['type'] }, i)}
-                    >
-                      <option value="script-file">{t('pipeline.typeFile')}</option>
-                      <option value="inline">{t('pipeline.typeInline')}</option>
-                    </select>
-                  </label>
+              )}
 
+              {isLang && (
+                <label className="step-field step-field-env">
+                  <span className="step-label">{t('pipeline.labelEnv')}</span>
+                  <RuntimeSelect
+                    kind={kind}
+                    value={interpreter}
+                    onChange={(p) =>
+                      onChange(
+                        {
+                          runtime: {
+                            kind,
+                            ...(isInline
+                              ? {}
+                              : {
+                                  entry,
+                                  ...(kind === 'java' ? { entryKind } : {}),
+                                }),
+                            ...(p ? { interpreter: p } : {}),
+                          },
+                        },
+                        i,
+                      )
+                    }
+                  />
+                </label>
+              )}
+
+              {!isLang && (
+                <>
                   {s.type === 'script-file' ? (
                     <label className="step-field step-field-grow">
                       <span className="step-label">{t('pipeline.labelScript')}</span>
@@ -255,8 +334,11 @@ export function PipelineEditor({
               )}
             </div>
 
-            {isLang && kind === 'java' && entryKind === 'source' && (
+            {isLang && kind === 'java' && entryKind === 'source' && !isInline && (
               <div className="step-hint">{t('pipeline.javaSourceHint')}</div>
+            )}
+            {isLang && isInline && kind === 'java' && (
+              <div className="step-hint">{t('pipeline.javaInlineHint')}</div>
             )}
 
             <div className="step-grid step-grid-secondary">

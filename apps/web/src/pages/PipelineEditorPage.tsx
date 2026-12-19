@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type {
+  AppStepConfig,
+  BookmarkStepConfig,
+  BuiltinStepKind,
   JavaEntryKind,
+  OpenStepConfig,
+  OpenTarget,
   PipelineDef,
   PipelineScript,
   PipelineStep,
@@ -20,18 +25,23 @@ import { useI18n } from '../i18n';
 import { syncStepMarkdown } from '../pipeline/step-markdown';
 import { PathPickerInput } from '../components/PathPickerInput';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
+import { AppPicker } from '../components/AppPicker';
+import { OpenWithModal } from '../components/OpenWithModal';
 import { ParamEditor } from '../components/runtime/ParamEditor';
 import { CategoryInput, ToggleRow } from '../components/ItemSettings';
 import { PreviewResultModal } from '../components/PreviewResultModal';
+import { notify } from '../components/NoticeHost';
 import { MarkdownBlock } from '../components/agent/MarkdownBlock';
 import {
   IconPlus,
   IconTrash,
   IconChevronDown,
   IconChevronUp,
+  IconCaret,
   IconGrip,
   IconCommand,
   IconFolder,
+  IconFile,
   IconBookmark,
   IconTools,
   IconPipelines,
@@ -68,6 +78,219 @@ function newId(): string {
 const MODES: RuntimeKind[] = ['shell', 'python', 'node', 'java'];
 const JAVA_ENTRY_KINDS: JavaEntryKind[] = ['source', 'class', 'jar', 'module'];
 
+/** 添加步骤菜单项（open 拆成文件夹 / 文件两个入口） */
+const STEP_KIND_MENU: {
+  key: string;
+  kind: BuiltinStepKind;
+  target?: OpenTarget;
+  labelKey: string;
+  icon: React.ReactNode;
+}[] = [
+  { key: 'script', kind: 'script', labelKey: 'pipeline.kindScript', icon: <IconCommand size={15} /> },
+  { key: 'open-folder', kind: 'open', target: 'folder', labelKey: 'pipeline.kindOpenFolder', icon: <IconFolder size={15} /> },
+  { key: 'open-file', kind: 'open', target: 'file', labelKey: 'pipeline.kindOpenFile', icon: <IconFile size={15} /> },
+  { key: 'app', kind: 'app', labelKey: 'pipeline.kindApp', icon: <IconTools size={15} /> },
+  { key: 'bookmark', kind: 'bookmark', labelKey: 'pipeline.kindBookmark', icon: <IconBookmark size={15} /> },
+];
+
+/** 按类型创建新步骤（非脚本步骤 scripts 固定为空） */
+function createStep(kind: BuiltinStepKind, target?: OpenTarget): PipelineStep {
+  const base: PipelineStep = { id: newId(), name: '', kind, mode: 'serial', scripts: [] };
+  if (kind === 'open') {
+    const cfg: OpenStepConfig =
+      target === 'file'
+        ? { target: 'file', path: '', openPolicy: 'ask' }
+        : { target: 'folder', path: '' };
+    return { ...base, config: cfg as unknown as Record<string, unknown> };
+  }
+  if (kind === 'app') {
+    const cfg: AppStepConfig = { appId: '' };
+    return { ...base, config: cfg as unknown as Record<string, unknown> };
+  }
+  if (kind === 'bookmark') {
+    const cfg: BookmarkStepConfig = { url: '' };
+    return { ...base, config: cfg as unknown as Record<string, unknown> };
+  }
+  return base;
+}
+
+function stepKindLabelKey(step: PipelineStep): string {
+  const target = (step.config as { target?: string } | undefined)?.target;
+  if (step.kind === 'open') {
+    return target === 'file' ? 'pipeline.kindOpenFile' : 'pipeline.kindOpenFolder';
+  }
+  if (step.kind === 'app') return 'pipeline.kindApp';
+  if (step.kind === 'bookmark') return 'pipeline.kindBookmark';
+  return 'pipeline.kindScript';
+}
+
+function stepKindIcon(step: PipelineStep, size = 14): React.ReactNode {
+  const target = (step.config as { target?: string } | undefined)?.target;
+  if (step.kind === 'open') {
+    return target === 'file' ? <IconFile size={size} /> : <IconFolder size={size} />;
+  }
+  if (step.kind === 'app') return <IconTools size={size} />;
+  if (step.kind === 'bookmark') return <IconBookmark size={size} />;
+  return <IconCommand size={size} />;
+}
+
+/** 非脚本步骤的配置编辑器（打开文件夹 / 文件 / 应用 / 书签） */
+function NonScriptStepFields({
+  step,
+  onChange,
+}: {
+  step: PipelineStep;
+  onChange: (patch: Partial<PipelineStep>) => void;
+}) {
+  const { t } = useI18n();
+  const cfg = (step.config ?? {}) as Record<string, unknown>;
+  const [appOpen, setAppOpen] = useState(false);
+  const [openWithOpen, setOpenWithOpen] = useState(false);
+  const [openWithOptions, setOpenWithOptions] = useState<{ label: string; command: string }[]>([]);
+  const [noDefault, setNoDefault] = useState(false);
+  const [probing, setProbing] = useState(false);
+
+  const patchCfg = (patch: Record<string, unknown>) => onChange({ config: { ...cfg, ...patch } });
+
+  if (step.kind === 'open') {
+    const target: OpenTarget = cfg.target === 'file' ? 'file' : 'folder';
+    const path = typeof cfg.path === 'string' ? cfg.path : '';
+    const openWith = typeof cfg.openWith === 'string' ? cfg.openWith : '';
+    const openPolicy = cfg.openPolicy === 'fail' ? 'fail' : 'ask';
+
+    /** 配置期预检：文件步骤在路径失焦时探测关联程序，无候选则引导选择 */
+    const probe = async (): Promise<void> => {
+      if (target !== 'file' || !path.trim() || openWith) return;
+      setProbing(true);
+      try {
+        const res = await api.post<{ options: { label: string; command: string }[] }>(
+          '/api/picker/open-with-options',
+          { path },
+        );
+        const list = res.options ?? [];
+        setOpenWithOptions(list);
+        if (list.length === 0) {
+          setNoDefault(true);
+          setOpenWithOpen(true);
+        } else {
+          setNoDefault(false);
+        }
+      } catch {
+        /* 预检失败不阻断编辑 */
+      } finally {
+        setProbing(false);
+      }
+    };
+
+    return (
+      <>
+        <div className="step-grid">
+          <label className="step-field step-field-grow">
+            <span className="step-label">{t('pipelines.openPath')}</span>
+            <PathPickerInput
+              value={path}
+              onChange={(v) => patchCfg({ path: v })}
+              kinds={[target]}
+              onBlur={() => void probe()}
+              placeholder={t('common.pathPlaceholder')}
+            />
+          </label>
+          {target === 'file' && (
+            <label className="step-field step-field-type">
+              <span className="step-label">{t('pipelines.openPolicy')}</span>
+              <select value={openPolicy} onChange={(e) => patchCfg({ openPolicy: e.target.value })}>
+                <option value="ask">{t('pipelines.openPolicyAsk')}</option>
+                <option value="fail">{t('pipelines.openPolicyFail')}</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {target === 'file' ? (
+          <div className="step-openwith">
+            <span className="step-label">{t('pipelines.openWithStatus')}</span>
+            <span className={`openwith-value ${noDefault && !openWith ? 'warn' : ''}`}>
+              {openWith
+                ? t('pipelines.openWithChosen', { label: openWith })
+                : noDefault
+                  ? t('pipelines.openWithMissing')
+                  : t('pipelines.openWithDefault')}
+            </span>
+            <button
+              type="button"
+              className="btn secondary small"
+              disabled={probing}
+              onClick={async () => {
+                await probe();
+                setOpenWithOpen(true);
+              }}
+            >
+              {t('pipelines.chooseOpenWith')}
+            </button>
+          </div>
+        ) : (
+          <div className="field-hint">{t('pipelines.openFolderHint')}</div>
+        )}
+        {target === 'file' && <div className="field-hint">{t('pipelines.openFileHint')}</div>}
+        {openWithOpen && (
+          <OpenWithModal
+            options={openWithOptions}
+            onChoose={(command) => {
+              patchCfg({ openWith: command, openWithOptions });
+              setNoDefault(false);
+              setOpenWithOpen(false);
+            }}
+            onClose={() => setOpenWithOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (step.kind === 'app') {
+    const appId = typeof cfg.appId === 'string' ? cfg.appId : '';
+    const displayName = typeof cfg.displayName === 'string' ? cfg.displayName : '';
+    return (
+      <>
+        <div className="step-openwith">
+          <span className="step-label">{t('pipelines.appPickHint')}</span>
+          <span className="openwith-value">
+            {displayName || appId
+              ? t('pipelines.appSelected', { name: displayName || appId })
+              : t('pipelines.appNone')}
+          </span>
+          <button type="button" className="btn secondary small" onClick={() => setAppOpen(true)}>
+            {t('pipelines.appPick')}
+          </button>
+        </div>
+        {appOpen && (
+          <AppPicker
+            onPick={(app) => {
+              patchCfg({ appId: app.appId, displayName: app.name });
+              setAppOpen(false);
+            }}
+            onClose={() => setAppOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  const url = typeof cfg.url === 'string' ? cfg.url : '';
+  return (
+    <div className="step-grid">
+      <label className="step-field step-field-grow">
+        <span className="step-label">{t('pipelines.bookmarkUrl')}</span>
+        <input
+          value={url}
+          placeholder="https://..."
+          onChange={(e) => patchCfg({ url: e.target.value })}
+        />
+      </label>
+      <div className="field-hint">{t('pipelines.bookmarkReachabilityHint')}</div>
+    </div>
+  );
+}
+
 /** 内联脚本字段编辑器（复用命令行工具的可配置项；高级设置含个性化运行环境 + 启动参数） */
 function InlineScriptFields({
   script,
@@ -78,27 +301,101 @@ function InlineScriptFields({
 }) {
   const { t } = useI18n();
   const step = script.step;
-  if (!step) return null;
-  const kind: RuntimeKind = step.runtime?.kind ?? 'shell';
+  const kind: RuntimeKind = step?.runtime?.kind ?? 'shell';
   const isLang = kind !== 'shell';
-  const entryKind: JavaEntryKind = step.runtime?.entryKind ?? 'source';
-  const entry = step.runtime?.entry ?? (isLang ? step.command : '');
+  const isInline = step?.type === 'inline';
+  const entryKind: JavaEntryKind = step?.runtime?.entryKind ?? 'source';
+  const entry = step?.runtime?.entry ?? '';
+  const interpreter = step?.runtime?.interpreter;
+  // 来源切换草稿：路径与代码各自保留，避免「路径被当成代码」或反之
+  const [fileDraft, setFileDraft] = useState(
+    step?.type === 'script-file' ? step.command : isLang ? (step?.runtime?.entry ?? '') : '',
+  );
+  const [inlineDraft, setInlineDraft] = useState(step?.type === 'inline' ? step.command : '');
+  if (!step) return null;
   const locked = Boolean(script.runtimeOverride?.locked);
 
   const setStep = (patch: Partial<Step>) => onChange({ step: { ...step, ...patch } });
+
+  const switchSource = (next: Step['type']) => {
+    if (next === step.type) return;
+    if (next === 'inline') {
+      const code = inlineDraft || (isInline ? step.command : '');
+      setStep({
+        type: 'inline',
+        command: code,
+        runtime: isLang ? { kind, ...(interpreter ? { interpreter } : {}) } : undefined,
+      });
+      return;
+    }
+    const path = fileDraft || (isLang ? (step.runtime?.entry ?? '') : '');
+    setStep({
+      type: 'script-file',
+      command: path,
+      runtime: isLang
+        ? {
+            kind,
+            entry: path,
+            ...(kind === 'java' ? { entryKind } : {}),
+            ...(interpreter ? { interpreter } : {}),
+          }
+        : undefined,
+    });
+  };
 
   const switchKind = (k: RuntimeKind) => {
     if (k === 'shell') {
       setStep({ runtime: undefined });
       return;
     }
-    const nextEntry = isLang ? (step.runtime?.entry ?? '') : step.type === 'script-file' ? step.command : '';
+    if (step.type === 'inline') {
+      setStep({
+        type: 'inline',
+        command: step.command,
+        runtime: { kind: k, ...(interpreter ? { interpreter } : {}) },
+      });
+      return;
+    }
+    const nextEntry = fileDraft || (isLang ? (step.runtime?.entry ?? '') : '');
     setStep({
       type: 'script-file',
       command: nextEntry,
-      runtime: { kind: k, entry: nextEntry, ...(k === 'java' ? { entryKind } : {}) },
+      runtime: {
+        kind: k,
+        entry: nextEntry,
+        ...(k === 'java' ? { entryKind } : {}),
+        ...(interpreter ? { interpreter } : {}),
+      },
     });
   };
+
+  const setEntry = (value: string) => {
+    setFileDraft(value);
+    setStep({
+      command: value,
+      runtime: {
+        kind,
+        entry: value,
+        ...(kind === 'java' ? { entryKind } : {}),
+        ...(interpreter ? { interpreter } : {}),
+      },
+    });
+  };
+
+  const setCode = (value: string) => {
+    setInlineDraft(value);
+    setStep({
+      command: value,
+      runtime: { kind, ...(interpreter ? { interpreter } : {}) },
+    });
+  };
+
+  const codePlaceholder =
+    kind === 'python'
+      ? t('pipeline.codePlaceholderPython')
+      : kind === 'node'
+        ? t('pipeline.codePlaceholderNode')
+        : t('pipeline.codePlaceholderJava');
 
   const setLocked = (v: boolean) =>
     onChange({
@@ -128,7 +425,29 @@ function InlineScriptFields({
           </select>
         </label>
 
-        {isLang ? (
+        <label className="step-field step-field-type">
+          <span className="step-label">{t('pipeline.sourceLabel')}</span>
+          <select value={step.type} onChange={(e) => switchSource(e.target.value as Step['type'])}>
+            <option value="script-file">{t('pipeline.sourceFile')}</option>
+            <option value="inline">{isLang ? t('pipeline.sourceInline') : t('pipeline.typeInline')}</option>
+          </select>
+        </label>
+
+        {isLang && isInline && (
+          <label className="step-field step-field-grow">
+            <span className="step-label">{t('pipeline.labelCode')}</span>
+            <AutoGrowTextarea
+              className="code-input"
+              value={step.command}
+              placeholder={codePlaceholder}
+              minRows={6}
+              maxHeight={320}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          </label>
+        )}
+
+        {isLang && !isInline && (
           <>
             {kind === 'java' && (
               <label className="step-field step-field-type">
@@ -136,7 +455,14 @@ function InlineScriptFields({
                 <select
                   value={entryKind}
                   onChange={(e) =>
-                    setStep({ runtime: { kind, entry, entryKind: e.target.value as JavaEntryKind } })
+                    setStep({
+                      runtime: {
+                        kind,
+                        entry,
+                        entryKind: e.target.value as JavaEntryKind,
+                        ...(interpreter ? { interpreter } : {}),
+                      },
+                    })
                   }
                 >
                   {JAVA_ENTRY_KINDS.map((k) => (
@@ -151,45 +477,50 @@ function InlineScriptFields({
                 <input
                   value={entry}
                   placeholder={t('pipeline.entryTextPlaceholder')}
-                  onChange={(e) =>
-                    setStep({ command: e.target.value, runtime: { kind, entry: e.target.value, ...(kind === 'java' ? { entryKind } : {}) } })
-                  }
+                  onChange={(e) => setEntry(e.target.value)}
                 />
               ) : (
                 <PathPickerInput
                   value={entry}
-                  onChange={(v) =>
-                    setStep({ command: v, runtime: { kind, entry: v, ...(kind === 'java' ? { entryKind } : {}) } })
-                  }
+                  onChange={setEntry}
                   kinds={['file']}
                   placeholder={t('pipeline.pickProgram')}
                 />
               )}
             </label>
           </>
-        ) : (
+        )}
+
+        {!isLang && (
           <>
-            <label className="step-field step-field-type">
-              <span className="step-label">{t('pipeline.labelKind')}</span>
-              <select value={step.type} onChange={(e) => setStep({ type: e.target.value as Step['type'] })}>
-                <option value="inline">{t('pipeline.typeInline')}</option>
-                <option value="script-file">{t('pipeline.typeFile')}</option>
-              </select>
-            </label>
-            <label className="step-field step-field-grow">
-              <span className="step-label">{step.type === 'inline' ? t('pipeline.labelCommand') : t('pipeline.labelScript')}</span>
-              {step.type === 'inline' ? (
+            {step.type === 'inline' ? (
+              <label className="step-field step-field-grow">
+                <span className="step-label">{t('pipeline.labelCommand')}</span>
                 <textarea
                   className="inline-command"
                   value={step.command}
                   placeholder={t('pipeline.commandPlaceholder')}
-                  onChange={(e) => setStep({ command: e.target.value })}
+                  onChange={(e) => {
+                    setInlineDraft(e.target.value);
+                    setStep({ command: e.target.value });
+                  }}
                   rows={2}
                 />
-              ) : (
-                <PathPickerInput value={step.command} onChange={(v) => setStep({ command: v })} kinds={['file']} placeholder={t('pipeline.pickScript')} />
-              )}
-            </label>
+              </label>
+            ) : (
+              <label className="step-field step-field-grow">
+                <span className="step-label">{t('pipeline.labelScript')}</span>
+                <PathPickerInput
+                  value={step.command}
+                  onChange={(v) => {
+                    setFileDraft(v);
+                    setStep({ command: v });
+                  }}
+                  kinds={['file']}
+                  placeholder={t('pipeline.pickScript')}
+                />
+              </label>
+            )}
             <label className="step-field step-field-type">
               <span className="step-label">{t('pipeline.shellLabel')}</span>
               <select value={step.shell} onChange={(e) => setStep({ shell: e.target.value as Step['shell'] })}>
@@ -206,6 +537,10 @@ function InlineScriptFields({
           <input type="number" min={0} value={step.timeout} onChange={(e) => setStep({ timeout: Number(e.target.value) })} />
         </label>
       </div>
+
+      {isLang && isInline && kind === 'java' && (
+        <div className="step-hint">{t('pipeline.javaInlineHint')}</div>
+      )}
 
       <details className="form-section advanced-settings" open>
         <summary className="advanced-summary">
@@ -264,22 +599,9 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
   const [previewRunning, setPreviewRunning] = useState(false);
   const [previewResult, setPreviewResult] = useState<PreviewResult | null>(null);
   const [previewError, setPreviewError] = useState<string | undefined>(undefined);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   const panelSearch = useSearch();
-
-  const [notice, setNotice] = useState('');
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notify = (msg: string) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setNotice(msg);
-    noticeTimerRef.current = setTimeout(() => setNotice(''), 8000);
-  };
-  useEffect(
-    () => () => {
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    },
-    [],
-  );
 
   // 工具面板
   useEffect(() => {
@@ -373,7 +695,7 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
         setSavedId(p.id);
       } catch (e) {
         if (loadTokenRef.current !== token) return;
-        notify(tr('common.opFailed', { message: (e as Error).message }));
+        notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
       } finally {
         if (loadTokenRef.current === token) setLoading(false);
       }
@@ -385,7 +707,10 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
     setDescription((prev) => syncStepMarkdown(prev, next));
   };
 
-  const addStep = () => applySteps([...steps, { id: newId(), name: '', kind: 'script', mode: 'serial', scripts: [] }]);
+  const addStep = (kind: BuiltinStepKind = 'script', target?: OpenTarget) => {
+    applySteps([...steps, createStep(kind, target)]);
+    setAddMenuOpen(false);
+  };
   const removeStep = (idx: number) => applySteps(steps.filter((_, i) => i !== idx));
   const moveStep = (idx: number, dir: -1 | 1) => {
     const j = idx + dir;
@@ -431,6 +756,8 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
   };
 
   const onDropTool = (stepIdx: number, e: React.DragEvent) => {
+    // 非脚本步骤不接收工具 / 脚本拖拽
+    if ((steps[stepIdx]?.kind ?? 'script') !== 'script') return;
     const ids = parseDragIds(e.dataTransfer.getData('application/x-wb-tools'));
     if (ids.length === 0) return; // 非工具载荷：交由步骤区域的「复用流水线」处理
     e.preventDefault();
@@ -461,13 +788,13 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
     }
     if (reused.length > 0) {
       applySteps([...steps, ...reused]);
-      notify(tr('pipelines.reusedSteps', { count: reused.length }));
+      notify(tr('pipelines.reusedSteps', { count: reused.length }), 'info');
     }
   };
 
   const save = async () => {
     if (!name.trim()) {
-      notify(tr('pipelines.nameRequired'));
+      notify(tr('pipelines.nameRequired'), 'warning');
       return;
     }
     setSaving(true);
@@ -483,17 +810,17 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
     try {
       if (savedId) {
         await api.put(`/api/pipelines/${savedId}`, payload);
-        notify(tr('pipelines.saved'));
+        notify(tr('pipelines.saved'), 'success');
       } else {
         const created = await api.post<PipelineDef>('/api/pipelines', payload);
         setSavedId(created.id);
-        notify(tr('pipelines.saved'));
+        notify(tr('pipelines.saved'), 'success');
         // 新增成功：返回列表（列表页重新挂载并刷新）；失败则停留在当前界面
         navigate('/pipelines');
         resetForm();
       }
     } catch (e) {
-      notify(tr('pipelines.saveFailed', { message: (e as Error).message }));
+      notify(tr('pipelines.saveFailed', { message: (e as Error).message }), 'error');
     } finally {
       setSaving(false);
     }
@@ -501,15 +828,15 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
 
   const saveAsTool = async (scriptId: string) => {
     if (!savedId) {
-      notify(tr('pipelines.saveAsToolNeedSave'));
+      notify(tr('pipelines.saveAsToolNeedSave'), 'warning');
       return;
     }
     try {
       const tool = await api.post<Tool>(`/api/pipelines/${savedId}/scripts/${scriptId}/save-as-tool`, {});
-      notify(tr('pipelines.saveAsToolDone', { name: tool.name }));
+      notify(tr('pipelines.saveAsToolDone', { name: tool.name }), 'success');
       setTools(await api.get<Tool[]>('/api/tools'));
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -690,9 +1017,11 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
 
   /** 预执行草稿（整条 / 单步骤 / 单脚本）：不落库、不产生执行记录 */
   const runPreview = async (previewSteps: PipelineStep[]) => {
-    const runnable = previewSteps.filter((s) => (s.scripts ?? []).length > 0);
+    const runnable = previewSteps.filter(
+      (s) => s.kind !== 'script' || (s.scripts ?? []).length > 0,
+    );
     if (runnable.length === 0) {
-      notify(tr('pipelines.previewNoScripts'));
+      notify(tr('pipelines.previewNoScripts'), 'warning');
       return;
     }
     setPreviewOpen(true);
@@ -726,6 +1055,15 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
           {tr('pipelines.back')}
         </button>
         <div className="toolbar-spacer" />
+        <button
+          type="button"
+          className={`btn secondary editor-panel-toggle ${panelOpen ? 'active' : ''}`}
+          onClick={() => setPanelOpen((v) => !v)}
+          aria-pressed={panelOpen}
+          title={panelOpen ? tr('pipelines.panelCollapse') : tr('pipelines.panelExpand')}
+        >
+          <IconTools size={14} /> {panelOpen ? tr('pipelines.panelCollapse') : tr('pipelines.panelExpand')}
+        </button>
         <button className="btn secondary" onClick={() => void runPreview(steps)} disabled={previewRunning}>
           <IconPlay size={14} /> {tr('pipelines.previewPipeline')}
         </button>
@@ -736,43 +1074,52 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
 
       <div className={`editor-layout ${panelOpen ? '' : 'single'}`}>
         <div className="editor-main form">
-          {/* 名称 */}
-          <div className="form-row">
-            <label>{tr('pipelines.fieldName')}</label>
-            <input value={name} placeholder={tr('pipelines.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
-          </div>
-
-          {/* 描述 + Markdown 预览 */}
-          <div className="form-row">
-            <label>{tr('pipelines.fieldDesc')}</label>
-            <div className="desc-toolbar">
-              <div className="mode-switch" role="group">
-                <button type="button" className={`mode-btn ${!descPreview ? 'active' : ''}`} onClick={() => setDescPreview(false)}>
-                  {tr('pipelines.editMode')}
-                </button>
-                <button type="button" className={`mode-btn ${descPreview ? 'active' : ''}`} onClick={() => setDescPreview(true)}>
-                  {tr('pipelines.preview')}
-                </button>
+          {/* 基础属性：名称 + 描述 */}
+          <div className="form-section">
+            <div className="form-section-head">
+              <div>
+                <span className="form-section-title">{tr('pipelines.basicSection')}</span>
               </div>
             </div>
-            {descPreview ? (
-              <div className="md-preview">
-                {description.trim() ? (
-                  <MarkdownBlock text={description.replace(/<!--\s*wb:steps:(start|end)\s*-->/g, '')} />
-                ) : (
-                  <div className="field-hint">{tr('pipelines.descPreviewEmpty')}</div>
-                )}
+
+            {/* 名称 */}
+            <div className="form-row">
+              <label>{tr('pipelines.fieldName')}</label>
+              <input value={name} placeholder={tr('pipelines.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
+            </div>
+
+            {/* 描述 + Markdown 预览 */}
+            <div className="form-row">
+              <label>{tr('pipelines.fieldDesc')}</label>
+              <div className="desc-toolbar">
+                <div className="mode-switch" role="group">
+                  <button type="button" className={`mode-btn ${!descPreview ? 'active' : ''}`} onClick={() => setDescPreview(false)}>
+                    {tr('pipelines.editMode')}
+                  </button>
+                  <button type="button" className={`mode-btn ${descPreview ? 'active' : ''}`} onClick={() => setDescPreview(true)}>
+                    {tr('pipelines.preview')}
+                  </button>
+                </div>
               </div>
-            ) : (
-              <AutoGrowTextarea
-                className="desc-input"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder={tr('pipelines.descPlaceholder')}
-                minRows={3}
-                maxHeight={220}
-              />
-            )}
+              {descPreview ? (
+                <div className="md-preview">
+                  {description.trim() ? (
+                    <MarkdownBlock text={description.replace(/<!--\s*wb:steps:(start|end)\s*-->/g, '')} />
+                  ) : (
+                    <div className="field-hint">{tr('pipelines.descPreviewEmpty')}</div>
+                  )}
+                </div>
+              ) : (
+                <AutoGrowTextarea
+                  className="desc-input"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={tr('pipelines.descPlaceholder')}
+                  minRows={3}
+                  maxHeight={220}
+                />
+              )}
+            </div>
           </div>
 
           {/* 展示设置：置顶 / 收藏 / 分类 / 危险程度 */}
@@ -820,9 +1167,52 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
                 <span className="form-section-title">{tr('pipelines.stepsSection')}</span>
                 <span className="form-section-hint">{tr('pipelines.dragToolHint')}</span>
               </div>
-              <button className="btn secondary small" type="button" onClick={addStep}>
-                <IconPlus size={14} /> {tr('pipelines.addStep')}
-              </button>
+              <div className="add-step-menu" style={{ position: 'relative' }}>
+                <button
+                  className="btn secondary small"
+                  type="button"
+                  onClick={() => setAddMenuOpen((v) => !v)}
+                  aria-expanded={addMenuOpen}
+                >
+                  <IconPlus size={14} /> {tr('pipelines.addStep')}
+                </button>
+                {addMenuOpen && (
+                  <div
+                    className="add-step-options"
+                    style={{
+                      position: 'absolute',
+                      right: 0,
+                      top: 'calc(100% + 4px)',
+                      zIndex: 20,
+                      minWidth: 168,
+                      padding: 4,
+                      borderRadius: 8,
+                      background: 'var(--panel, #1f1f23)',
+                      border: '1px solid var(--border, #333)',
+                      boxShadow: '0 8px 24px rgba(0,0,0,.28)',
+                    }}
+                  >
+                    {STEP_KIND_MENU.map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        className="btn secondary small"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          width: '100%',
+                          justifyContent: 'flex-start',
+                          marginBottom: 2,
+                        }}
+                        onClick={() => addStep(opt.kind, opt.target)}
+                      >
+                        {opt.icon} {tr(opt.labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             {steps.length === 0 && <div className="field-hint">{tr('pipelines.noStepsWarn')}</div>}
@@ -832,6 +1222,14 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
                 <div className="step-card-head">
                   <div className="step-head-left">
                     <span className="step-index">{tr('pipeline.step', { index: si + 1 })}</span>
+                    {step.kind !== 'script' && (
+                      <span
+                        className="step-kind-badge"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, opacity: 0.85 }}
+                      >
+                        {stepKindIcon(step, 13)} {tr(stepKindLabelKey(step))}
+                      </span>
+                    )}
                     <input className="step-name-input" value={step.name} placeholder={tr('pipelines.stepNamePlaceholder')} onChange={(e) => patchStep(si, { name: e.target.value })} />
                     {step.scripts.length > 1 && (
                       <select className="step-mode-select" value={step.mode} onChange={(e) => patchStep(si, { mode: e.target.value as PipelineStep['mode'] })}>
@@ -861,13 +1259,31 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
                   </div>
                 </div>
 
-                {step.scripts.length === 0 && (
+                {step.kind !== 'script' && (
+                  <>
+                    <NonScriptStepFields step={step} onChange={(patch) => patchStep(si, patch)} />
+                    <div className="step-grid step-grid-secondary">
+                      <label className="step-field step-field-compact">
+                        <span className="step-label">{tr('pipeline.labelOnFail')}</span>
+                        <select
+                          value={step.onFail ?? 'abort'}
+                          onChange={(e) => patchStep(si, { onFail: e.target.value as Step['onFail'] })}
+                        >
+                          <option value="abort">{tr('pipeline.abort')}</option>
+                          <option value="continue">{tr('pipeline.continue')}</option>
+                        </select>
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {step.kind === 'script' && step.scripts.length === 0 && (
                   <div className="drop-hint">
                     <IconGrip size={14} /> {tr('pipelines.dropHere')}
                   </div>
                 )}
 
-                {step.scripts.map((script, scIdx) => {
+                {step.kind === 'script' && step.scripts.map((script, scIdx) => {
                   const tool = paramInputsFor(script);
                   const missing = script.source === 'tool' && !tool;
                   const toolParams = tool?.command?.params ?? [];
@@ -900,7 +1316,7 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
                               title={detailOpen ? tr('pipelines.collapseDetail') : tr('pipelines.expandDetail')}
                               aria-expanded={detailOpen}
                             >
-                              <IconChevronDown size={14} className={`group-chevron ${detailOpen ? '' : 'collapsed'}`} />
+                              <IconCaret size={13} className={`group-chevron ${detailOpen ? '' : 'collapsed'}`} />
                             </button>
                           )}
                           <button className="icon-btn" onClick={() => moveScript(si, script.id, -1)} disabled={scIdx === 0}>
@@ -1006,18 +1422,20 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
                   );
                 })}
 
-                <div className="script-add-row">
-                  <button className="btn secondary small" onClick={() => addInlineScript(si)}>
-                    <IconPlus size={13} /> {tr('pipelines.addInlineScript')}
-                  </button>
-                </div>
+                {step.kind === 'script' && (
+                  <div className="script-add-row">
+                    <button className="btn secondary small" onClick={() => addInlineScript(si)}>
+                      <IconPlus size={13} /> {tr('pipelines.addInlineScript')}
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
         </div>
 
         {/* 右侧资源面板：默认折叠；工具 / 复用流水线；支持搜索、分类折叠与多选整组拖拽 */}
-        {panelOpen ? (
+        {panelOpen && (
           <aside className="editor-aside">
             <div className="panel-head">
               <div className="mode-switch" role="group">
@@ -1098,22 +1516,8 @@ export function PipelineEditorPage({ path, active }: { path: string | null; acti
               </div>
             )}
           </aside>
-        ) : (
-          <button
-            type="button"
-            className="panel-fab"
-            onClick={() => setPanelOpen(true)}
-            title={tr('pipelines.panelExpand')}
-          >
-            <IconTools size={18} />
-            <span>{tr('pipelines.panelExpand')}</span>
-          </button>
         )}
       </div>
-
-      {notice && (
-        <div className="notice">{notice}</div>
-      )}
 
       {previewOpen && (
         <PreviewResultModal

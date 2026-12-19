@@ -267,7 +267,8 @@ export class Store {
         color TEXT,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        builtin_key TEXT
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_notebooks_name ON notebooks(name);
       CREATE INDEX IF NOT EXISTS idx_notebooks_sort ON notebooks(sort_order);
@@ -287,6 +288,7 @@ export class Store {
         updated_at INTEGER NOT NULL,
         executable INTEGER NOT NULL DEFAULT 0,
         exec_config TEXT,
+        builtin_key TEXT,
         FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE SET NULL
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_file ON notes(file);
@@ -354,6 +356,9 @@ export class Store {
     this.addColumnIfMissing('tools', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumnIfMissing('notes', 'executable', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumnIfMissing('notes', 'exec_config', 'TEXT');
+    // 内置攻略笔记：notebooks / notes 增加 builtin_key（幂等种子与用户改动保护）
+    this.addColumnIfMissing('notebooks', 'builtin_key', 'TEXT');
+    this.addColumnIfMissing('notes', 'builtin_key', 'TEXT');
   }
 
   /** 幂等地补列：SQLite 无 ADD COLUMN IF NOT EXISTS，先查 pragma */
@@ -1154,6 +1159,30 @@ export class Store {
     return row ? this.rowToNotebook(row) : undefined;
   }
 
+  findNotebookByBuiltinKey(key: string): Notebook | undefined {
+    const row = this.db.prepare('SELECT * FROM notebooks WHERE builtin_key = ?').get(key) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToNotebook(row) : undefined;
+  }
+
+  createBuiltinNotebook(nb: Notebook, builtinKey: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO notebooks (id, name, color, sort_order, created_at, updated_at, builtin_key)
+         VALUES (@id, @name, @color, @sort_order, @created_at, @updated_at, @builtin_key)`,
+      )
+      .run({
+        id: nb.id,
+        name: nb.name,
+        color: nb.color ?? null,
+        sort_order: nb.sortOrder ?? 0,
+        created_at: nb.createdAt,
+        updated_at: nb.updatedAt,
+        builtin_key: builtinKey,
+      });
+  }
+
   createNotebook(nb: Notebook): void {
     this.db
       .prepare(
@@ -1240,6 +1269,46 @@ export class Store {
       | Record<string, unknown>
       | undefined;
     return row ? this.rowToNote(row) : undefined;
+  }
+
+  findNoteByBuiltinKey(key: string): NoteMeta | undefined {
+    const row = this.db.prepare('SELECT * FROM notes WHERE builtin_key = ?').get(key) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToNote(row) : undefined;
+  }
+
+  /** 列出某个内置键下的全部笔记（可能因历史重复而多于一条） */
+  listNotesByBuiltinKey(key: string): NoteMeta[] {
+    const rows = this.db.prepare('SELECT * FROM notes WHERE builtin_key = ?').all(key) as Record<
+      string,
+      unknown
+    >[];
+    return rows.map((r) => this.rowToNote(r));
+  }
+
+  createBuiltinNote(n: NoteMeta, builtinKey: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO notes (id, name, description, file, color, favorite, pinned, notebook_id, sort_order, created_at, updated_at, executable, exec_config, builtin_key)
+         VALUES (@id, @name, @description, @file, @color, @favorite, @pinned, @notebook_id, @sort_order, @created_at, @updated_at, @executable, @exec_config, @builtin_key)`,
+      )
+      .run({
+        id: n.id,
+        name: n.name,
+        description: n.description,
+        file: n.file,
+        color: n.color ?? null,
+        favorite: n.favorite ? 1 : 0,
+        pinned: n.pinned ? 1 : 0,
+        notebook_id: n.notebookId ?? null,
+        sort_order: n.sortOrder ?? 0,
+        created_at: n.createdAt,
+        updated_at: n.updatedAt,
+        executable: n.executable ? 1 : 0,
+        exec_config: n.execConfig ? JSON.stringify(n.execConfig) : null,
+        builtin_key: builtinKey,
+      });
   }
 
   createNote(n: NoteMeta): void {

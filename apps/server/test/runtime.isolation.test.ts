@@ -161,22 +161,34 @@ async function main(): Promise<void> {
   assert.equal(preflightSteps([bashStep], 'win32', none), 'sys:needBash');
   assert.equal(preflightSteps([bashStep], 'win32', () => '/bin/bash'), undefined);
   assert.equal(preflightSteps([bashStep], 'darwin', none), undefined);
-  const psStep: Step = { ...step, type: 'script-file', command: 'run.ps1', shell: 'powershell' };
+  const psStep: Step = { ...step, type: 'script-file', command: 'run.ps1', shell: 'powershell', runtime: undefined };
   assert.equal(preflightSteps([psStep], 'darwin', none), 'sys:needPowershell');
-  const batStep: Step = { ...step, type: 'script-file', command: 'run.bat', shell: 'cmd' };
+  const batStep: Step = { ...step, type: 'script-file', command: 'run.bat', shell: 'cmd', runtime: undefined };
   assert.equal(preflightSteps([batStep], 'darwin', none), 'sys:needWindowsForBatch');
 
-  // 模式与脚本同级：语言步骤的入口唯一来源是 runtime.entry，command 同步成它
-  const javaStep: Step = {
+  // 语言内联代码：command 即源码，runtime 不带 entry
+  const javaInline: Step = {
     ...step,
     type: 'inline',
+    command: 'System.out.print(1);',
+    runtime: { kind: 'java' },
+  };
+  const normalizedInline = normalizeStep(javaInline);
+  assert.equal(normalizedInline.command, 'System.out.print(1);');
+  assert.equal(normalizedInline.type, 'inline');
+  assert.deepEqual(normalizedInline.runtime, { kind: 'java' });
+
+  // 语言本地脚本：入口唯一来源是 runtime.entry，command 同步成它
+  const javaFile: Step = {
+    ...step,
+    type: 'script-file',
     command: 'ignored.sh --old',
     runtime: { kind: 'java', entry: 'app.jar', entryKind: 'jar' },
   };
-  const normalized = normalizeStep(javaStep);
-  assert.equal(normalized.command, 'app.jar');
-  assert.equal(normalized.type, 'script-file');
-  assert.deepEqual(normalized.runtime, { kind: 'java', entry: 'app.jar', entryKind: 'jar' });
+  const normalizedFile = normalizeStep(javaFile);
+  assert.equal(normalizedFile.command, 'app.jar');
+  assert.equal(normalizedFile.type, 'script-file');
+  assert.deepEqual(normalizedFile.runtime, { kind: 'java', entry: 'app.jar', entryKind: 'jar' });
   assert.throws(
     () => normalizeStep({ ...step, runtime: { kind: 'python' } }),
     /stepEntryRequired/,

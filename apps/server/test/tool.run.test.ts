@@ -14,7 +14,7 @@ function step(command: string): Step {
     name: 'test',
     type: 'inline',
     command,
-    shell: 'cmd',
+    shell: process.platform === 'win32' ? 'cmd' : 'bash',
     timeout: 60,
     display: 'background',
     onFail: 'abort',

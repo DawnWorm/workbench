@@ -112,6 +112,32 @@ function insertBlock(text: string, sel: TextSelection, block: string): EditResul
   return { text: before + inserted + after, selection: { start: caret, end: caret } };
 }
 
+/** 代码块：有选区时用围栏包裹所选内容（按整行块级包裹）；无选区时插入空代码块并把光标放在块内 */
+function codeBlock(text: string, sel: TextSelection): EditResult {
+  const { start, end } = normalize(sel);
+  if (end > start) {
+    const range = lineRange(text, sel);
+    const selected = text.slice(range.start, range.end);
+    const before = text.slice(0, range.start);
+    const after = text.slice(range.end);
+    const lead = before === '' || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const trail = after === '' || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+    const next = `${before}${lead}\`\`\`\n${selected}\n\`\`\`${trail}${after}`;
+    const contentStart = before.length + lead.length + 4;
+    return { text: next, selection: { start: contentStart, end: contentStart + selected.length } };
+  }
+  // 无选区：插入空代码块，光标落在围栏内空行
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const lead = before === '' || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+  const trail = after === '' || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+  const caret = before.length + lead.length + 4;
+  return {
+    text: `${before}${lead}\`\`\`\n\n\`\`\`${trail}${after}`,
+    selection: { start: caret, end: caret },
+  };
+}
+
 /** 快捷工具栏动作：返回变换后的正文与选区 */
 export function applyEditorAction(text: string, sel: TextSelection, action: NoteEditorAction): EditResult {
   switch (action) {
@@ -144,7 +170,7 @@ export function applyEditorAction(text: string, sel: TextSelection, action: Note
     case 'divider':
       return insertBlock(text, sel, '---');
     case 'codeblock':
-      return insertBlock(text, sel, '```\n\n```');
+      return codeBlock(text, sel);
     default:
       return { text, selection: sel };
   }

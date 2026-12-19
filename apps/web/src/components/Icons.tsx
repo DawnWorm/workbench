@@ -301,3 +301,42 @@ export const IconLock = wrap(
     <path d="M8 10V7a4 4 0 0 1 8 0v3" />
   </>,
 );
+
+export const IconCheckCircle = wrap(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m8 12.5 2.5 2.5L16 9.5" />
+  </>,
+);
+
+export const IconInfo = wrap(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5M12 8h.01" />
+  </>,
+);
+
+export const IconWarning = wrap(
+  <>
+    <path d="M10.3 3.9 2.4 17.4A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3.1L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+    <path d="M12 9v4.5M12 17h.01" />
+  </>,
+);
+
+export const IconLog = wrap(
+  <>
+    <rect x="4" y="3" width="16" height="18" rx="2" />
+    <path d="M8 8h8M8 12h8M8 16h5" />
+  </>,
+);
+
+/** 展开 / 收起：实心小三角（区别于调整顺序的轮廓箭头） */
+export const IconCaret = wrap(<path d="M6 9h12l-6 8z" fill="currentColor" stroke="none" />);
+
+/** 失败策略：盾牌 + 勾 */
+export const IconShield = wrap(
+  <>
+    <path d="M12 3 4 6v5.5c0 4.6 3.2 8 8 9.5 4.8-1.5 8-4.9 8-9.5V6z" />
+    <path d="m8.8 11.8 2.3 2.3 4.2-4.3" />
+  </>,
+);

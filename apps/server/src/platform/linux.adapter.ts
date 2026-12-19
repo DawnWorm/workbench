@@ -17,6 +17,27 @@ export class LinuxAdapter implements PlatformAdapter {
     await execFileP('xdg-open', [path]);
   }
 
+  async revealInFolder(target: string): Promise<void> {
+    // 优先 D-Bus FileManager1（在文件管理器中选中）；失败回落打开父目录
+    try {
+      const uri = `file://${encodeURI(target)}`;
+      await execFileP('dbus-send', [
+        '--session',
+        '--print-reply',
+        '--dest=org.freedesktop.FileManager1',
+        '--type=method_call',
+        '/org/freedesktop/FileManager1',
+        'org.freedesktop.FileManager1.ShowItems',
+        `array:string:${uri}`,
+        'string:',
+      ]);
+      return;
+    } catch {
+      /* 回落 */
+    }
+    await execFileP('xdg-open', [path.dirname(target)]);
+  }
+
   async openUrl(url: string): Promise<void> {
     await execFileP('xdg-open', [url]);
   }

@@ -8,6 +8,7 @@ import {
 import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
 import { ExecUnitBlock } from './ExecUnitBlock';
 import { resolveNoteAssetUrl } from './noteMarkdown';
+import { stripExecComments } from './noteExecEditor';
 
 export interface NoteExecMarkdownProps {
   text: string;
@@ -52,7 +53,7 @@ export function NoteExecMarkdown({
           return (
             <EnhancedMarkdown
               key={`md:${index}`}
-              text={segment.text}
+              text={stripExecComments(segment.text)}
               resolveUrl={resolveNoteAssetUrl}
             />
           );

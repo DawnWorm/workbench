@@ -101,9 +101,10 @@ export class ProcessManager extends EventEmitter {
     private readonly adapter: PlatformAdapter,
     logDir?: string,
     private readonly settings?: { get: () => import('@workbench/shared').Settings },
+    inlineManifestPath?: string,
   ) {
     super();
-    this.runner = new PipelineRunner(adapter, logDir);
+    this.runner = new PipelineRunner(adapter, logDir, inlineManifestPath);
   }
 
   getStatus(moduleId: string): ModuleStatus {

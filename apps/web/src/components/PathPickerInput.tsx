@@ -11,11 +11,13 @@ export function PathPickerInput({
   onChange,
   kinds,
   placeholder,
+  onBlur,
 }: {
   value: string;
   onChange: (path: string) => void;
   kinds: ('file' | 'folder')[];
   placeholder?: string;
+  onBlur?: () => void;
 }) {
   const [picking, setPicking] = useState<'file' | 'folder' | null>(null);
   const [error, setError] = useState('');
@@ -42,6 +44,7 @@ export function PathPickerInput({
         <input
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
           placeholder={placeholder ?? t('common.pathPlaceholder')}
         />
         {kinds.map((kind) => (

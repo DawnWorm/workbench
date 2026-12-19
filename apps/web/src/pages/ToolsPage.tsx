@@ -12,7 +12,7 @@ import type {
   ToolRunRecord,
 } from '@workbench/shared';
 import { api } from '../api/client';
-import { useSearch } from '../api/useSearch';
+import { useEntitySearch } from '../api/useSearch';
 import { useToolRunning } from '../api/useToolRunning';
 import { useToolBatch } from '../api/useToolBatch';
 import { PathPickerInput } from '../components/PathPickerInput';
@@ -25,6 +25,7 @@ import { ParamPromptModal } from '../components/runtime/ParamPromptModal';
 import { loadToolParamValues, saveParamValues } from '../components/runtime/paramMemory';
 import { CodeBlock } from '../components/markdown/CodeBlock';
 import { OpenWithModal } from '../components/OpenWithModal';
+import { RiskConfirmHost, useRiskConfirm } from '../components/RiskConfirmHost';
 import { EntityPreviewModal } from '../components/preview/EntityPreviewModal';
 import { RuntimeSyncModal } from '../components/runtime/RuntimeSyncModal';
 import { RuntimePreview } from '../components/runtime/RuntimePreview';
@@ -32,11 +33,14 @@ import { BatchExecuteModal, userParamsOf } from '../components/runtime/BatchExec
 import { AppPicker } from '../components/AppPicker';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
 import { CollapseAllButton } from '../components/CollapseAllButton';
+import { FocusBanner } from '../components/FocusBanner';
+import { useFocusFilter } from '../hooks/useFocusFilter';
 import { useDragReorder } from '../components/useDragReorder';
 import { appIdPlaceholder } from '../components/platform';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
+import { notify } from '../components/NoticeHost';
 import { useI18n, translateSys } from '../i18n';
 import {
   IconTools,
@@ -78,6 +82,13 @@ const EMPTY_STEP: Step = {
   onFail: 'abort',
 };
 
+/** 批量执行取选中项中的最高风险等级 */
+function maxRisk(risks: Array<RiskLevel | undefined>): RiskLevel {
+  if (risks.includes('high')) return 'high';
+  if (risks.includes('medium')) return 'medium';
+  return 'low';
+}
+
 export function ToolsPage() {
   const { t: tr } = useI18n();
   const typeLabel = (type: ToolType) =>
@@ -94,7 +105,8 @@ export function ToolsPage() {
     id: string;
     options: { label: string; command: string }[];
   } | null>(null);
-  const { results, search, active, clear } = useSearch();
+  const { results, search, active, clear } = useEntitySearch('tool');
+  const risk = useRiskConfirm();
   const { statuses: runningMap, refresh: refreshRunning } = useToolRunning();
   // 批量执行：服务端队列 + WS 进度
   const batch = useToolBatch();
@@ -207,7 +219,7 @@ export function ToolsPage() {
     const url = t.bookmark?.url ?? '';
     try {
       await navigator.clipboard.writeText(url);
-      notify(tr('tools.copiedUrlToast'));
+      notify(tr('tools.copiedUrlToast'), 'success');
     } catch {
       // 剪贴板 API 不可用时回退到 execCommand
       const el = document.createElement('textarea');
@@ -216,7 +228,7 @@ export function ToolsPage() {
       el.select();
       document.execCommand('copy');
       document.body.removeChild(el);
-      notify(tr('tools.copiedUrlToast'));
+      notify(tr('tools.copiedUrlToast'), 'success');
     }
     setCopyChoiceFor(null);
   };
@@ -226,17 +238,17 @@ export function ToolsPage() {
     const name = `${t.name} ${tr('tools.copySuffix')}`;
     try {
       await api.post('/api/tools', { ...toolPayload(t, name), pinned: false, favorite: false });
-      notify(tr('tools.copiedToast', { name }));
+      notify(tr('tools.copiedToast', { name }), 'success');
       void load();
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
 
   /** 导出：把勾选工具写成 JSON 文件 */
   const doExport = () => {
     const selected = tools.filter((t) => exportSel.has(t.id));
-    if (selected.length === 0) { notify(tr('tools.noSelection')); return; }
+    if (selected.length === 0) { notify(tr('tools.noSelection'), 'warning'); return; }
     const doc = {
       format: 'workbench-tools',
       version: 1,
@@ -251,7 +263,7 @@ export function ToolsPage() {
     a.click();
     URL.revokeObjectURL(url);
     setShowExport(false);
-    notify(tr('tools.exportSuccess', { count: selected.length }));
+    notify(tr('tools.exportSuccess', { count: selected.length }), 'success');
   };
 
   /** 解析浏览器导出的书签 HTML（Netscape Bookmark File 格式） */
@@ -276,9 +288,9 @@ export function ToolsPage() {
 
   /** 导入浏览器书签 HTML：解析后批量创建书签工具 */
   const doImportBookmarks = async () => {
-    if (!importText.trim()) { notify(tr('tools.invalidFormat')); return; }
+    if (!importText.trim()) { notify(tr('tools.invalidFormat'), 'error'); return; }
     const items = parseBookmarksHtml(importText);
-    if (items.length === 0) { notify(tr('tools.invalidFormat')); return; }
+    if (items.length === 0) { notify(tr('tools.invalidFormat'), 'error'); return; }
     const existing = new Set(tools.map((t) => t.name));
     let count = 0;
     try {
@@ -299,10 +311,10 @@ export function ToolsPage() {
       }
       setShowImport(false);
       setImportText('');
-      notify(tr('tools.importSuccess', { count }));
+      notify(tr('tools.importSuccess', { count }), 'success');
       void load();
     } catch (e) {
-      notify(tr('tools.importFail', { message: (e as Error).message }));
+      notify(tr('tools.importFail', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -312,12 +324,12 @@ export function ToolsPage() {
     try {
       parsed = JSON.parse(importText);
     } catch {
-      notify(tr('tools.invalidFormat'));
+      notify(tr('tools.invalidFormat'), 'error');
       return;
     }
     const list = Array.isArray(parsed) ? parsed : (parsed as { tools?: unknown[] })?.tools;
     if (!Array.isArray(list) || list.length === 0) {
-      notify(tr('tools.invalidFormat'));
+      notify(tr('tools.invalidFormat'), 'error');
       return;
     }
     const existing = new Set(tools.map((t) => t.name));
@@ -335,10 +347,10 @@ export function ToolsPage() {
       }
       setShowImport(false);
       setImportText('');
-      notify(tr('tools.importSuccess', { count }));
+      notify(tr('tools.importSuccess', { count }), 'success');
       void load();
     } catch (e) {
-      notify(tr('tools.importFail', { message: (e as Error).message }));
+      notify(tr('tools.importFail', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -356,18 +368,6 @@ export function ToolsPage() {
   // 执行失败弹窗（展示失败原因与参数替换后的脚本）
   const [execError, setExecError] = useState<{ toolName: string; message: string; script?: string } | null>(null);
 
-  // 提示信息 10 秒后自动隐藏
-  const [notice, setNotice] = useState('');
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notify = (msg: string) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setNotice(msg);
-    noticeTimerRef.current = setTimeout(() => setNotice(''), 10000);
-  };
-  useEffect(() => () => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-  }, []);
-
   /** 轮询命令类工具的真实执行结果，直到进程退出（成功/失败） */
   const pollRun = (toolId: string, runId: string, toolName: string, openError = true) => {
     const startedAt = Date.now();
@@ -383,10 +383,10 @@ export function ToolsPage() {
         }
         if (rec.status === 'failed') {
           const msg = translateSys(rec.error ?? '') || tr('tools.execFailedStatus');
-          notify(`${rec.toolName}: ${tr('tools.execFailedStatus')}`);
+          notify(`${rec.toolName}: ${tr('tools.execFailedStatus')}`, 'error');
           if (openError) setExecError({ toolName: rec.toolName, message: msg, script: rec.script });
         } else {
-          notify(`${rec.toolName}: ${tr('tools.execSucceeded')}`);
+          notify(`${rec.toolName}: ${tr('tools.execSucceeded')}`, 'success');
         }
       } catch {
         // 记录已过期或服务重启：停止轮询
@@ -405,7 +405,7 @@ export function ToolsPage() {
     setTimeout(() => void tick(), 1000);
   };
 
-  const doExecute = async (t: Tool, args?: Record<string, string>) => {
+  const executeToolNow = async (t: Tool, args?: Record<string, string>) => {
     // app 类型已在运行时不重复打开
     if (t.type === 'app' && runningMap[t.id]) return;
     try {
@@ -423,14 +423,14 @@ export function ToolsPage() {
       // 执行结果必须可见：成功/失败都提示，不再静默
       if (res.ok === false) {
         const msg = translateSys(res.message) || res.message;
-        notify(`${t.name}: ${msg}`);
+        notify(`${t.name}: ${msg}`, 'error');
         setExecError({ toolName: t.name, message: msg, script: res.script });
       } else if (res.runId) {
         // 命令类：启动成功不等于执行完成，以真实退出状态为准
-        notify(`${t.name}: ${tr('tools.execRunning')}`);
+        notify(`${t.name}: ${tr('tools.execRunning')}`, 'info');
         pollRun(t.id, res.runId, t.name);
       } else if (t.type === 'command' || t.type === 'bookmark') {
-        notify(`${t.name}: ${translateSys(res.message) || res.message}`);
+        notify(`${t.name}: ${translateSys(res.message) || res.message}`, 'success');
       }
       // app 打开后稍等再查状态（应用启动需要时间），随后周期性轮询会持续校正
       if (t.type === 'app') {
@@ -440,6 +440,20 @@ export function ToolsPage() {
     } catch (e) {
       alert(tr('common.execFailed', { message: (e as Error).message }));
     }
+  };
+
+  /** 执行前风险确认（§6.1 全局规范）：仅命令类工具需要，打开文件/应用/书签直接执行 */
+  const doExecute = (t: Tool, args?: Record<string, string>) => {
+    if (t.type !== 'command') {
+      void executeToolNow(t, args);
+      return;
+    }
+    risk.ask({
+      name: t.name,
+      risk: t.risk,
+      detail: tr('search.entity.tool'),
+      onConfirm: () => executeToolNow(t, args),
+    });
   };
 
   const handleExecute = (t: Tool) => {
@@ -543,7 +557,7 @@ export function ToolsPage() {
       const summary = await batch.start(items, names);
       const failNames = Object.keys(summary.failures).map((id) => names[id] ?? id);
       if (summary.fail === 0 && summary.cancelled === 0) {
-        notify(tr('tools.batchExecDone', { count: summary.ok }));
+        notify(tr('tools.batchExecDone', { count: summary.ok }), 'success');
       } else {
         let msg = tr('tools.batchExecPartial', { ok: summary.ok, fail: summary.fail });
         if (summary.cancelled > 0) {
@@ -552,7 +566,7 @@ export function ToolsPage() {
         if (failNames.length > 0) {
           msg += ` · ${tr('tools.batchExecFailList', { list: failNames.join(', ') })}`;
         }
-        notify(msg);
+        notify(msg, 'warning');
       }
       // 批量项启动成功不等于执行完成：按 runId 轮询真实退出状态
       for (const [id, runId] of Object.entries(summary.runIds)) {
@@ -564,8 +578,26 @@ export function ToolsPage() {
         setTimeout(() => void refreshRunning(), 3500);
       }
     } catch (e) {
-      notify(tr('common.opFailed', { message: (e as Error).message }));
+      notify(tr('common.opFailed', { message: (e as Error).message }), 'error');
     }
+  };
+
+  /** 批量执行前统一确认（仅命令类需要；风险取命令类中最高级） */
+  const confirmBatchExecute = (
+    list: Tool[],
+    argsByTool: Record<string, Record<string, string>>,
+  ) => {
+    const commands = list.filter((t) => t.type === 'command');
+    if (commands.length === 0) {
+      void runBatchExecute(list, argsByTool);
+      return;
+    }
+    risk.ask({
+      name: tr('tools.batchExecute'),
+      risk: maxRisk(commands.map((t) => t.risk)),
+      detail: tr('tools.batchExecuteAction', { count: list.length }),
+      onConfirm: () => runBatchExecute(list, argsByTool),
+    });
   };
 
   /** 点击「执行选中」：有需填参数的工具则先弹窗收集，否则直接提交 */
@@ -578,7 +610,7 @@ export function ToolsPage() {
     if (list.some((t) => userParamsOf(t).length > 0)) {
       setBatchExecList(list);
     } else {
-      void runBatchExecute(list, {});
+      confirmBatchExecute(list, {});
     }
   };
 
@@ -599,7 +631,7 @@ export function ToolsPage() {
     try {
       for (const id of ids) await api.put(`/api/tools/${id}`, { category: name });
       exitBatchCategory();
-      notify(tr('tools.batchCategorized', { count: ids.length, category: name }));
+      notify(tr('tools.batchCategorized', { count: ids.length, category: name }), 'success');
       await load();
     } catch (e) {
       alert(tr('common.opFailed', { message: (e as Error).message }));
@@ -633,7 +665,7 @@ export function ToolsPage() {
     try {
       for (const id of ids) await api.del(`/api/tools/${id}`);
       exitBatchDelete();
-      notify(tr('tools.batchDeleted', { count: ids.length }));
+      notify(tr('tools.batchDeleted', { count: ids.length }), 'success');
       await load();
     } catch (e) {
       alert(tr('common.opFailed', { message: (e as Error).message }));
@@ -644,6 +676,8 @@ export function ToolsPage() {
   const filtered = sortByPinned(
     active ? tools.filter((t) => results.some((r) => r.kind === 'tool' && r.id === t.id)) : tools,
   );
+  // 查找页 ?focus=<id>：只展示单条，跳过收藏/分类/拖拽
+  const focus = useFocusFilter(tools, { loading });
 
   const baseGroups = groupByCategory(filtered, {
     categoryOrder,
@@ -770,8 +804,8 @@ export function ToolsPage() {
           dp.over ? 'drag-over' : '',
         ].filter(Boolean).join(' ')}
         key={`c-${t.id}`}
-        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
-        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode || disabled ? undefined : () => handleExecute(t)}
+        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : tr('tools.clickToOpen')}
+        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode ? undefined : () => setPreviewFor(t.id)}
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
         onDragOver={dp.onDragOver}
@@ -872,8 +906,8 @@ export function ToolsPage() {
           dp.over ? 'drag-over' : '',
         ].filter(Boolean).join(' ')}
         key={`r-${t.id}`}
-        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : running ? tr('tools.runningHint') : tr('tools.clickToOpen')}
-        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode || disabled ? undefined : () => handleExecute(t)}
+        title={sortMode ? tr('modules.dragSort') : batchMode ? tr('tools.batchSelectHint') : tr('tools.clickToOpen')}
+        onClick={batchMode ? () => toggleBatchSel(t.id) : sortMode ? undefined : () => setPreviewFor(t.id)}
         draggable={dp.draggable}
         onDragStart={dp.onDragStart}
         onDragOver={dp.onDragOver}
@@ -934,7 +968,6 @@ export function ToolsPage() {
 
   return (
     <div className={batchMode ? 'batch-mode' : undefined}>
-      {notice && <div className="notice">{notice}</div>}
       <div className="toolbar">
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
@@ -965,7 +998,7 @@ export function ToolsPage() {
         />
         <CollapseAllButton
           allCollapsed={allGroupsCollapsed}
-          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode}
+          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode || focus.active}
           onToggle={toggleAllGroups}
         />
         <div className="view-toggle" title={tr('common.toggleView')}>
@@ -995,7 +1028,7 @@ export function ToolsPage() {
                 <button
                   className={sortMode ? 'active' : ''}
                   onClick={() => { setToolbarMenuOpen(false); sortMode ? exitSortMode() : setSortMode(true); }}
-                  disabled={active || filtered.length < 2}
+                  disabled={active || focus.active || filtered.length < 2}
                 >
                   <IconSort size={16} /> {sortMode ? tr('common.finishSort') : tr('common.reorder')}
                 </button>
@@ -1027,7 +1060,15 @@ export function ToolsPage() {
         </div>
       </div>
 
-      {loading ? (
+      {focus.focusId && (
+        <FocusBanner name={focus.focused?.name} missing={focus.missing} onClear={focus.clear} />
+      )}
+
+      {focus.active ? (
+        <div className={view === 'card' ? 'grid' : 'list-view'}>
+          {focus.items.map((t) => (view === 'card' ? renderToolCard(t) : renderToolRow(t)))}
+        </div>
+      ) : loading ? (
         <div className="empty">
           <div className="empty-icon"><IconTools size={28} /></div>
           <div className="empty-title">{tr('common.loading')}</div>
@@ -1424,7 +1465,7 @@ export function ToolsPage() {
             }
             const list = batchExecList;
             setBatchExecList(null);
-            void runBatchExecute(list, argsByTool);
+            confirmBatchExecute(list, argsByTool);
           }}
           onClose={() => setBatchExecList(null)}
         />
@@ -1451,6 +1492,8 @@ export function ToolsPage() {
           </div>
         </div>
       )}
+
+      <RiskConfirmHost request={risk.request} onClose={risk.close} />
     </div>
   );
 }

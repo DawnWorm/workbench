@@ -24,16 +24,21 @@ export function resolveHomePath(settings?: Settings): string | undefined {
  *
  * 工具参数模板（`{{name}}` / `${name}`）采用同一策略，见 tool.executor 的 template 注入。
  */
-export function substituteHome(text: string, home: string): string {
-  return text.replaceAll('${WB_HOME}', home).replaceAll('{{WB_HOME}}', home);
+export function substituteHome(
+  text: string,
+  home: string,
+  style: 'both' | 'mustache' = 'both',
+): string {
+  const mustache = text.replaceAll('{{WB_HOME}}', home);
+  return style === 'mustache' ? mustache : mustache.replaceAll('${WB_HOME}', home);
 }
 
 /** 替换单个步骤（含平台变体）里的 Home 变量 */
-function substituteStep(step: Step, home: string): Step {
+function substituteStep(step: Step, home: string, style: 'both' | 'mustache'): Step {
   const next: Step = {
     ...step,
-    command: substituteHome(step.command, home),
-    cwd: step.cwd ? substituteHome(step.cwd, home) : step.cwd,
+    command: substituteHome(step.command, home, style),
+    cwd: step.cwd ? substituteHome(step.cwd, home, style) : step.cwd,
   };
   if (step.variants) {
     next.variants = Object.fromEntries(
@@ -41,8 +46,8 @@ function substituteStep(step: Step, home: string): Step {
         k,
         {
           ...v,
-          command: v.command ? substituteHome(v.command, home) : v.command,
-          cwd: v.cwd ? substituteHome(v.cwd, home) : v.cwd,
+          command: v.command ? substituteHome(v.command, home, style) : v.command,
+          cwd: v.cwd ? substituteHome(v.cwd, home, style) : v.cwd,
         },
       ]),
     ) as Step['variants'];
@@ -51,6 +56,10 @@ function substituteStep(step: Step, home: string): Step {
 }
 
 /** 对整条流水线的每个步骤应用 Home 替换（不改原对象） */
-export function applyHomeToPipeline(pipeline: Pipeline, home: string): Pipeline {
-  return { ...pipeline, steps: (pipeline.steps ?? []).map((s) => substituteStep(s, home)) };
+export function applyHomeToPipeline(
+  pipeline: Pipeline,
+  home: string,
+  style: 'both' | 'mustache' = 'both',
+): Pipeline {
+  return { ...pipeline, steps: (pipeline.steps ?? []).map((s) => substituteStep(s, home, style)) };
 }

@@ -12,6 +12,8 @@ import { notesApi } from '../api/notes';
 import { loadCollapsed, saveCollapsed, type CollapsedMap } from '../components/collapseState';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { FavToggleButton, FavoriteGroup, useFavoriteToggle } from '../components/FavoriteSection';
+import { FocusBanner } from '../components/FocusBanner';
+import { useFocusFilter } from '../hooks/useFocusFilter';
 import { CollapseAllButton } from '../components/CollapseAllButton';
 import { flattenOrder, sortByPinned } from '../components/grouping';
 import { useDragReorder } from '../components/useDragReorder';
@@ -21,9 +23,10 @@ import { NoteEditorView } from '../components/notes/NoteEditorView';
 import { NotePreviewModal } from '../components/notes/NotePreviewModal';
 import { NotebookManagerModal } from '../components/notes/NotebookManagerModal';
 import { NoteTransferModal } from '../components/notes/NoteTransferModal';
-import { NoteImportMdModal } from '../components/notes/NoteImportMdModal';
+import { RiskConfirmHost, useRiskConfirm } from '../components/RiskConfirmHost';
 import { groupNotesByNotebook, notebookOrderOf } from '../components/notes/noteGrouping';
 import { NoteColorDot } from '../components/notes/NoteColorDot';
+import { notify } from '../components/NoticeHost';
 import type { NoteDraft } from '../components/notes/mdImport';
 import {
   getDraft,
@@ -37,6 +40,7 @@ import {
   IconChevronDown,
   IconCircleSlash,
   IconClose,
+  IconDownload,
   IconInbox,
   IconListView,
   IconMore,
@@ -55,12 +59,12 @@ type Mode = 'normal' | 'deleteSingle' | 'deleteBatch' | 'categorize' | 'sort';
 /** 笔记列表页：分组、收藏区、视图切换、检索、批量操作、导入导出 */
 export function NotesPage() {
   const { t } = useI18n();
+  const risk = useRiskConfirm();
 
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [notice, setNotice] = useState<string | undefined>(undefined);
 
   const [view, setView] = useState<ViewMode>(() => loadViewMode('notes'));
   const [collapsed, setCollapsed] = useState<CollapsedMap>(() => loadCollapsed('notes'));
@@ -96,7 +100,11 @@ export function NotesPage() {
   const [executingNoteId, setExecutingNoteId] = useState<string | undefined>(undefined);
   const [showNotebooks, setShowNotebooks] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
-  const [showMdImport, setShowMdImport] = useState(false);
+  const [transferTab, setTransferTab] = useState<'export' | 'import'>('export');
+  const openTransfer = (tab: 'export' | 'import') => {
+    setTransferTab(tab);
+    setShowTransfer(true);
+  };
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -158,6 +166,8 @@ export function NotesPage() {
   }, [notes, searchHits, colorFilter]);
 
   const favorites = useMemo(() => sortByPinned(visibleNotes.filter((n) => n.favorite)), [visibleNotes]);
+  // 查找页 ?focus=<id>：只展示单条，跳过收藏/笔记本分组/拖拽
+  const focus = useFocusFilter(notes, { loading });
   const noteCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const nb of notebooks) counts[nb.id] = 0;
@@ -257,13 +267,22 @@ export function NotesPage() {
   };
 
   /** 可执行笔记：打开预览并自动整篇执行 */
-  const openExec = async (note: NoteSummary) => {
+  const executeNoteNow = async (note: NoteSummary) => {
     try {
       setPreviewAutoRun(true);
       setPreviewNote(await notesApi.getNote(note.id));
     } catch (e) {
       setError((e as Error).message);
     }
+  };
+
+  /** 执行前风险确认（§6.1 全局规范） */
+  const openExec = (note: NoteSummary) => {
+    risk.ask({
+      name: note.name,
+      detail: t('search.entity.note'),
+      onConfirm: () => executeNoteNow(note),
+    });
   };
 
   const closePreview = () => {
@@ -366,7 +385,7 @@ export function NotesPage() {
       if (mode === 'deleteBatch') {
         if (!window.confirm(t('notes.confirmBatchDelete', { count: String(ids.length) }))) return;
         await notesApi.batchDeleteNotes(ids);
-        setNotice(t('notes.batchDeleted', { count: String(ids.length) }));
+        notify(t('notes.batchDeleted', { count: String(ids.length) }), 'success');
         exitMode();
         await load();
       } else if (mode === 'deleteSingle') {
@@ -380,7 +399,7 @@ export function NotesPage() {
         exitMode();
       } else if (mode === 'categorize') {
         await notesApi.batchSetNotebook(ids, categorizeTarget || null);
-        setNotice(t('notes.batchCategorized', { count: String(ids.length) }));
+        notify(t('notes.batchCategorized', { count: String(ids.length) }), 'success');
         exitMode();
         await load();
       }
@@ -447,8 +466,8 @@ export function NotesPage() {
 
   return (
     <div className={batchMode || mode === 'sort' ? 'batch-mode' : undefined}>
-      {notice && <div className="notice">{notice}</div>}
       {error && <div className="form-error">{error}</div>}
+      {/* 新建 / 导入 / 导出：首要操作直接暴露在工具栏，不再藏进「更多」 */}
 
       {storedDrafts.length > 0 && !batchMode && mode !== 'sort' && (
         <section className="note-drafts">
@@ -480,6 +499,17 @@ export function NotesPage() {
       )}
 
       <div className="toolbar">
+        <button className="btn small toolbar-create" onClick={() => openNew()}>
+          <IconPlus size={16} /> {t('notes.createTitle')}
+        </button>
+        <div className="toolbar-group toolbar-data">
+          <button className="btn small secondary" onClick={() => openTransfer('import')} title={t('notes.menuImport')}>
+            <IconUpload size={15} /> <span className="btn-label">{t('common.import')}</span>
+          </button>
+          <button className="btn small secondary" onClick={() => openTransfer('export')} disabled={notes.length === 0} title={t('notes.menuExport')}>
+            <IconDownload size={15} /> <span className="btn-label">{t('common.export')}</span>
+          </button>
+        </div>
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
           {searchOpen ? (
@@ -584,15 +614,8 @@ export function NotesPage() {
                 <button onClick={() => enterMode('deleteSingle')} disabled={notes.length === 0}>
                   <IconTrash size={16} /> {t('notes.menuDelete')}
                 </button>
-                <button onClick={() => enterMode('sort')} disabled={visibleNotes.length < 2 || Boolean(searchHits)}>
+                <button onClick={() => enterMode('sort')} disabled={visibleNotes.length < 2 || Boolean(searchHits) || focus.active}>
                   <IconSort size={16} /> {t('notes.menuSort')}
-                </button>
-                <div className="dropdown-sep" />
-                <button onClick={() => { setMenuOpen(false); setShowTransfer(true); }} disabled={notes.length === 0}>
-                  <IconUpload size={16} /> {t('notes.menuExport')}
-                </button>
-                <button onClick={() => { setMenuOpen(false); setShowTransfer(true); }}>
-                  <IconUpload size={16} /> {t('notes.menuImport')}
                 </button>
                 <div className="dropdown-sep" />
                 <button onClick={() => enterMode('categorize')} disabled={notes.length === 0}>
@@ -632,7 +655,15 @@ export function NotesPage() {
         </div>
       )}
 
-      {loading ? (
+      {focus.focusId && (
+        <FocusBanner name={focus.focused?.name} missing={focus.missing} onClear={focus.clear} />
+      )}
+
+      {focus.active ? (
+        <div className={view === 'card' ? 'grid' : 'list-view'}>
+          {focus.items.map((n) => renderItem(n, '__focus__'))}
+        </div>
+      ) : loading ? (
         <div className="empty">
           <div className="empty-icon"><IconNotes size={28} /></div>
           <div className="empty-title">{t('common.loading')}</div>
@@ -738,6 +769,7 @@ export function NotesPage() {
           note={previewNote}
           onClose={closePreview}
           autoRun={previewAutoRun}
+          onEdit={() => { void openEdit(previewNote); }}
           onExecState={(running) =>
             setExecutingNoteId(running ? previewNote.id : undefined)
           }
@@ -754,23 +786,21 @@ export function NotesPage() {
       {showTransfer && (
         <NoteTransferModal
           notes={visibleNotes}
+          notebooks={notebooks}
+          initialTab={transferTab}
           onImported={load}
           onClose={() => setShowTransfer(false)}
-          onOpenMdImport={() => { setShowTransfer(false); setShowMdImport(true); }}
-        />
-      )}
-      {showMdImport && (
-        <NoteImportMdModal
           onDrafts={(next, skipped) => {
-            setShowMdImport(false);
+            setShowTransfer(false);
             if (next.length === 0) return;
-            if (skipped > 0) setNotice(t('notes.importSkipped', { count: String(skipped) }));
+            if (skipped > 0) notify(t('notes.importSkipped', { count: String(skipped) }), 'warning');
             setDrafts(next);
             setDraftIndex(0);
           }}
-          onClose={() => setShowMdImport(false)}
         />
       )}
+
+      <RiskConfirmHost request={risk.request} onClose={risk.close} />
     </div>
   );
 }

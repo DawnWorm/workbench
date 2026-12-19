@@ -1,0 +1,41 @@
+# ===== 系统 / 编辑器生成 =====
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# ===== 依赖 =====
+node_modules/
+
+# ===== 构建产物 =====
+dist/
+build/
+*.tsbuildinfo
+
+# ===== 本地运行 / 工具状态 =====
+.run/
+.trae/
+.workbuddy/
+.screenshots/
+.cache/
+.vite/
+scripts/spikes/
+
+# ===== 运行期数据（数据库、日志、上传的笔记、会话等）=====
+apps/server/data/
+output/
+
+# ===== 日志 =====
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# ===== 环境变量 =====
+.env
+.env.*
+!.env.example

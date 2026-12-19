@@ -10,18 +10,22 @@ import { PipelineEditorPage } from './pages/PipelineEditorPage';
 import { PipelineRunPage } from './pages/PipelineRunPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { NotesPage } from './pages/NotesPage';
+import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
   IconAgent,
   IconModules,
   IconNotes,
   IconPipelines,
+  IconSearch,
   IconTools,
   IconSettings,
   IconChevron,
   IconSun,
   IconMoon,
 } from './components/Icons';
+import { NoticeHost } from './components/NoticeHost';
+import { SearchOverlay } from './components/search/SearchOverlay';
 import './styles/app.css';
 
 function Sidebar() {
@@ -31,6 +35,7 @@ function Sidebar() {
 
   const items = [
     { to: '/agent', label: t('nav.agent'), Icon: IconAgent },
+    { to: '/search', label: t('nav.search'), Icon: IconSearch },
     { to: '/modules', label: t('nav.modules'), Icon: IconModules },
     { to: '/notes', label: t('nav.notes'), Icon: IconNotes },
     { to: '/pipelines', label: t('nav.pipelines'), Icon: IconPipelines },
@@ -78,6 +83,7 @@ function Topbar() {
 
   const titles: Record<string, { title: string; subtitle: string }> = {
     '/agent': { title: t('page.agentTitle'), subtitle: t('page.agentSubtitle') },
+    '/search': { title: t('page.searchTitle'), subtitle: t('page.searchSubtitle') },
     '/modules': { title: t('page.modulesTitle'), subtitle: t('page.modulesSubtitle') },
     '/notes': { title: t('page.notesTitle'), subtitle: t('page.notesSubtitle') },
     '/tools': { title: t('page.toolsTitle'), subtitle: t('page.toolsSubtitle') },
@@ -139,11 +145,25 @@ export function App() {
   }, [isPipelineEditor, location.pathname]);
   const editorPath = isPipelineEditor ? location.pathname : lastEditorPath;
 
+  // Cmd/Ctrl+K 唤起覆盖层（页内快捷键，不接管系统级快捷键）
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
     <div className={`app-layout nav-${navPosition}`}>
       <Sidebar />
       <main className="main-area">
         <Topbar />
+        <NoticeHost />
         <div className="content">
           {/* 智能体页常驻挂载：切换菜单只隐藏不卸载，聊天内容与流式连接得以保留 */}
           <div className="agent-keepalive" hidden={!isAgent}>
@@ -163,6 +183,7 @@ export function App() {
           </div>
           <Routes>
             <Route path="/" element={<Navigate to="/agent" replace />} />
+            <Route path="/search" element={<SearchPage />} />
             <Route path="/modules" element={<ModulesPage />} />
             {/* /notes 由常驻容器渲染，这里仅占位以匹配路由 */}
             <Route path="/notes" element={null} />
@@ -177,6 +198,7 @@ export function App() {
           </Routes>
         </div>
       </main>
+      <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 }

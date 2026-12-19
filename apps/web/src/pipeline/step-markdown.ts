@@ -32,11 +32,36 @@ export function syncStepMarkdown(description: string, steps: PipelineStep[]): st
   return `${sep}${START}\n${block}\n${END}\n`;
 }
 
+function stepKindLabel(step: PipelineStep): string {
+  const target = (step.config as { target?: string } | undefined)?.target;
+  if (step.kind === 'open') {
+    return gt(target === 'file' ? 'pipeline.kindOpenFile' : 'pipeline.kindOpenFolder');
+  }
+  if (step.kind === 'app') return gt('pipeline.kindApp');
+  if (step.kind === 'bookmark') return gt('pipeline.kindBookmark');
+  return gt('pipeline.kindScript');
+}
+
 function renderBlock(steps: PipelineStep[]): string {
   if (!steps || steps.length === 0) return '';
   const lines: string[] = [];
   steps.forEach((step, i) => {
     lines.push(`### ${i + 1}. ${step.name || '—'}`);
+    if (step.kind !== 'script') {
+      lines.push(`- ${gt('pipelines.stepType')}：${stepKindLabel(step)}`);
+      const cfg = (step.config ?? {}) as Record<string, unknown>;
+      const detail =
+        step.kind === 'open'
+          ? cfg.path
+          : step.kind === 'app'
+            ? cfg.displayName || cfg.appId
+            : cfg.url;
+      if (typeof detail === 'string' && detail.trim()) {
+        lines.push(`- ${gt('pipelines.openPath')}：${detail}`);
+      }
+      lines.push('');
+      return;
+    }
     const mode = step.mode === 'parallel' ? gt('pipeline.modeParallel') : gt('pipeline.modeSerial');
     lines.push(`- ${gt('pipeline.modeLabel')}：${mode}`);
     for (const script of step.scripts) {

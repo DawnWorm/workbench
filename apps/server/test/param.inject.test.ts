@@ -92,6 +92,25 @@ function main(): void {
   });
   assert.equal(JSON.stringify(steps), snapshot, 'injectParams 不应修改入参 steps');
 
+  // 8) mustache 模式：只替换 {{A}}，保留 ${A}（避免破坏 JS 模板字符串）
+  const mustache = injectParams({
+    steps: [{ ...baseStep, command: 'const s = `{{A}} ${A}`;' }],
+    params: [userParam('A', 'template')],
+    values: { A: 'v' },
+    firstStepType: 'inline',
+    templateStyle: 'mustache',
+  });
+  assert.equal(mustache.pipeline.steps[0].command, 'const s = `v ${A}`;');
+
+  // 9) both 模式：{{A}} 与 ${A} 都替换
+  const both = injectParams({
+    steps: [{ ...baseStep, command: '{{A}}-${A}' }],
+    params: [userParam('A', 'template')],
+    values: { A: 'v' },
+    firstStepType: 'inline',
+  });
+  assert.equal(both.pipeline.steps[0].command, 'v-v');
+
   console.log('param.inject.test OK');
 }
 

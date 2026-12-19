@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type {
   PipelineScript,
   PipelineStep,
@@ -10,6 +11,8 @@ import type { SettingsService } from './settings.service.js';
 import type { ToolService } from './tool.service.js';
 import type { ToolExecutor } from './tool.executor.js';
 import type { ToolExecutionGate } from './tool.gate.js';
+import type { OpenService } from './open.service.js';
+import { resolveHomePath, substituteHome } from './home.variable.js';
 import type { KindDeps, PipelineStepKindRegistry } from '../pipeline/kinds/registry.js';
 
 export interface PreviewDeps {
@@ -19,6 +22,9 @@ export interface PreviewDeps {
   runner: PipelineScriptRunner;
   gate: ToolExecutionGate;
   kinds: PipelineStepKindRegistry;
+  open: OpenService;
+  /** 内联代码临时目录 manifest 路径（可选） */
+  inlineManifestPath?: string;
 }
 
 /** 单个脚本日志上限（预执行只用于人工查看，避免超大响应） */
@@ -49,6 +55,21 @@ export class PipelinePreviewService {
         scripts: [],
       };
       results.push(stepResult);
+
+      // 非脚本步骤：不真实打开外部应用/文件夹/链接，仅做轻量配置校验并标记 skipped
+      if ((step.kind || 'script') !== 'script') {
+        const handler = this.deps.kinds.get(step.kind || 'script');
+        const label = handler.describe?.(step)[0]?.label ?? step.name ?? '';
+        stepResult.scripts.push({
+          scriptId: step.id,
+          label,
+          status: 'skipped',
+          log: '',
+          durationMs: 0,
+          error: await this.validateNonScriptStep(step),
+        });
+        continue;
+      }
 
       // 非命令类工具不预执行
       const skipped: PipelineScript[] = [];
@@ -153,8 +174,64 @@ export class PipelinePreviewService {
     return { ok: allOk, steps: results };
   }
 
+  /**
+   * 非脚本步骤的轻量校验（不产生副作用）：
+   * 返回 `sys:` 协议串作为 skipped 结果的摘要，交给前端翻译。
+   */
+  private async validateNonScriptStep(step: PipelineStep): Promise<string> {
+    const cfg = (step.config ?? {}) as Record<string, unknown>;
+    const home = resolveHomePath(this.deps.settings.get());
+
+    if (step.kind === 'open') {
+      const raw = typeof cfg.path === 'string' ? cfg.path.trim() : '';
+      if (!raw) return 'sys:previewPathMissing';
+      const path = home ? substituteHome(raw, home) : raw;
+      if (!fs.existsSync(path)) {
+        return `sys:previewPathMissing:${JSON.stringify({ p1: path })}`;
+      }
+      if (cfg.target === 'file') {
+        const openWith = typeof cfg.openWith === 'string' ? cfg.openWith.trim() : '';
+        if (openWith) return 'sys:previewOpenWithConfigured';
+        try {
+          const options = await this.deps.open.listOpenWithOptions(path);
+          return options.length > 0
+            ? `sys:previewOpenWithAvailable:${JSON.stringify({ p1: String(options.length) })}`
+            : 'sys:previewNoOpenWith';
+        } catch {
+          return 'sys:previewPathOk';
+        }
+      }
+      return 'sys:previewPathOk';
+    }
+
+    if (step.kind === 'app') {
+      const appId = typeof cfg.appId === 'string' ? cfg.appId.trim() : '';
+      if (!appId) return 'sys:previewAppMissing';
+      try {
+        const apps = await this.deps.open.listInstalledApps();
+        const name = typeof cfg.displayName === 'string' ? cfg.displayName : '';
+        const hit = apps.some((a) => a.appId === appId || (name && a.name === name));
+        return hit
+          ? 'sys:previewAppOk'
+          : `sys:previewAppMissing:${JSON.stringify({ p1: name || appId })}`;
+      } catch {
+        // 应用列表不可用时不做否定判断
+        return 'sys:previewAppOk';
+      }
+    }
+
+    if (step.kind === 'bookmark') {
+      const url = typeof cfg.url === 'string' ? cfg.url.trim() : '';
+      return /^https?:\/\/\S+$/i.test(url)
+        ? 'sys:previewUrlOk'
+        : `sys:previewUrlInvalid:${JSON.stringify({ p1: url })}`;
+    }
+
+    return 'sys:previewNotRunnable';
+  }
+
   private kindDeps(): KindDeps {
-    const { settings, tools, executor, runner } = this.deps;
-    return { settings, tools, executor, runner };
+    const { settings, tools, executor, runner, open, inlineManifestPath } = this.deps;
+    return { settings, tools, executor, runner, open, inlineManifestPath };
   }
 }

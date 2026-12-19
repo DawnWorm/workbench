@@ -3,8 +3,9 @@ import type { Note, NoteExecRequiredParam, NoteExecStartInput } from '@workbench
 import { notesApi } from '../../api/notes';
 import { translateSys, useI18n } from '../../i18n';
 import { useNoteExec } from '../../hooks/useNoteExec';
+import { notify } from '../NoticeHost';
 import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
-import { IconClose, IconPin, IconStar } from '../Icons';
+import { IconClose, IconDownload, IconEdit, IconPin, IconStar } from '../Icons';
 import { NoteColorDot } from './NoteColorDot';
 import { NoteExecHistory } from './NoteExecHistory';
 import { NoteExecMarkdown } from './NoteExecMarkdown';
@@ -19,10 +20,12 @@ export interface NotePreviewModalProps {
   autoRun?: boolean;
   /** 执行中状态回传（列表状态点） */
   onExecState?: (running: boolean) => void;
+  /** 编辑当前笔记（预览 → 编辑 一步可达） */
+  onEdit?: () => void;
 }
 
 /** 笔记只读预览：不可执行时保持 Markdown 渲染；可执行时走分段执行视图 */
-export function NotePreviewModal({ note, onClose, autoRun, onExecState }: NotePreviewModalProps) {
+export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }: NotePreviewModalProps) {
   const { t } = useI18n();
   const executable = Boolean(note.executable);
   const { session, running, start, cancel } = useNoteExec(executable ? note.id : undefined);
@@ -32,7 +35,24 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState }: NotePr
     params: NoteExecRequiredParam[];
     input: NoteExecStartInput;
   } | null>(null);
+  const [exporting, setExporting] = useState(false);
   const autoStarted = useRef(false);
+
+  /** 预览页直接导出：引用的工具/流水线会解析为可读内容 */
+  const handleExport = async (format: 'markdown' | 'word' | 'pdf') => {
+    setExporting(true);
+    try {
+      const exporter = await import('./noteExport');
+      if (format === 'markdown') exporter.exportNoteMarkdown(note);
+      else if (format === 'word') await exporter.exportNoteWord(note);
+      else await exporter.exportNotePdf(note);
+      notify(t('notes.exportDone'), 'success');
+    } catch (e) {
+      notify(t('common.opFailed', { message: (e as Error).message }), 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   /** 执行前先收集参数：有用户参数则弹窗（统一 / 分表），否则直接开始 */
   const requestStart = useCallback(
@@ -134,9 +154,28 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState }: NotePr
             {t('notes.createdAt', { time: new Date(note.createdAt).toLocaleString() })} ·{' '}
             {t('notes.updatedAt', { time: new Date(note.updatedAt).toLocaleString() })}
           </span>
-          <button className="btn secondary" type="button" onClick={onClose}>
-            {t('common.close')}
-          </button>
+          <div className="note-preview-actions">
+            <div className="note-export-menu" title={t('common.export')}>
+              <button className="btn small secondary" type="button" disabled={exporting}>
+                <IconDownload size={15} /> {exporting ? t('common.loading') : t('common.export')}
+              </button>
+              <div className="note-export-popover">
+                {(['markdown', 'word', 'pdf'] as const).map((format) => (
+                  <button key={format} type="button" onClick={() => void handleExport(format)}>
+                    {t(`notes.exportFormat.${format}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {onEdit && (
+              <button className="btn small secondary" type="button" onClick={() => { onClose(); onEdit(); }}>
+                <IconEdit size={15} /> {t('common.edit')}
+              </button>
+            )}
+            <button className="btn small secondary" type="button" onClick={onClose}>
+              {t('common.close')}
+            </button>
+          </div>
         </div>
 
         {showHistory && <NoteExecHistory noteId={note.id} onClose={() => setShowHistory(false)} />}

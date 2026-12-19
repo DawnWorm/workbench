@@ -17,7 +17,14 @@ import { PipelineRunService } from './services/pipeline.run.service.js';
 import { PipelinePreviewService } from './services/pipeline.preview.service.js';
 import { PipelineStepKindRegistry } from './pipeline/kinds/registry.js';
 import { createScriptKindHandler } from './pipeline/kinds/script.kind.js';
+import {
+  createAppKindHandler,
+  createBookmarkKindHandler,
+  createOpenKindHandler,
+} from './pipeline/kinds/open.kinds.js';
 import { PipelineScriptRunner } from './engine/pipeline.script.runner.js';
+import { sweepStaleInlineDirs } from './engine/inline.code.js';
+import { OpenService } from './services/open.service.js';
 import { AgentService } from './services/agent.service.js';
 import { AgentSessionHistoryService } from './services/agent-session.service.js';
 import { AgentDetector } from './agents/detector.js';
@@ -40,16 +47,33 @@ import { registerNoteRoutes } from './routes/note.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
 import { registerPipelineRoutes } from './routes/pipeline.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
+import { registerSearchRoutes } from './routes/search.routes.js';
+import { WorkbenchSearchService } from './search/workbench.service.js';
+import { AppProvider } from './search/app.provider.js';
+import { NativeNameProvider } from './search/native-name.provider.js';
+import { WalkNameProvider } from './search/walk-name.provider.js';
+import { SearchOrchestrator } from './search/orchestrator.js';
+import { SearchLogger } from './search/logger.js';
+import { IndexManager } from './search/index/manager.js';
+import { ContentProvider } from './search/content.provider.js';
+import { GuideNoteService } from './search/guide-notes.service.js';
+import { CapabilitiesService } from './search/capabilities.service.js';
+import { createOcrEngine } from './search/ocr/index.js';
+import { withSearchDefaults } from './services/search.settings.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
 import type {
+  IndexStatus,
   ModuleStatus,
   NoteExecEvent,
+  PipelineOpenWithRequest,
   PipelineRunProgress,
   ToolBatchProgress,
 } from '@workbench/shared';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  // 内联代码临时目录 manifest（工具 / 模块 / 流水线共用）
+  const inlineManifestPath = path.join(config.dataDir, 'inline-tmp-manifest.json');
 
   const app = Fastify({
     logger: {
@@ -72,6 +96,8 @@ async function main(): Promise<void> {
   // 依赖组装（手动注入，无框架魔法）
   const store = new Store(config.dataDir);
   const platform = createPlatformAdapter();
+  // 查找：OCR 引擎（§10.3）；不可用时仅文件名检索，不影响就绪
+  const ocrEngine = createOcrEngine({ platform: platform.name, dataDir: config.dataDir });
   const moduleService = new ModuleService(store);
   const settingsService = new SettingsService(store);
   const toolService = new ToolService(store, settingsService);
@@ -85,6 +111,7 @@ async function main(): Promise<void> {
     path.join(config.dataDir, 'logs'),
     toolGate,
     toolRuns,
+    inlineManifestPath,
   );
   const toolBatch = new ToolBatchService(toolService, toolExecutor, {
     concurrency: config.toolExecConcurrency,
@@ -95,6 +122,7 @@ async function main(): Promise<void> {
     platform,
     path.join(config.dataDir, 'logs'),
     settingsService,
+    inlineManifestPath,
   );
   const searchProvider = new LocalSearchProvider();
 
@@ -104,11 +132,52 @@ async function main(): Promise<void> {
   const noteAssetService = new NoteAssetService(notesRoot);
   const notebookService = new NotebookService(store);
   const noteService = new NoteService(store, noteFileService, noteAssetService);
+  // 查找：内置攻略笔记（S10）；按当前平台幂等种子，不覆盖用户改动
+  const guideNotes = new GuideNoteService({ store, files: noteFileService, platform: platform.name });
+  guideNotes.ensure();
+  // 手动关联的 Everything CLI（Windows）：自动探测失败时兜底
+  const esPath = () => withSearchDefaults(settingsService.get()).everythingPath;
+  const searchCapabilities = new CapabilitiesService({
+    platform: platform.name,
+    guides: guideNotes,
+    ocrEngine,
+    esPath,
+  });
+  // 查找：工作台实体检索（工具 / 模块 / 流水线 / 笔记）
+  const workbenchSearch = new WorkbenchSearchService(store, noteFileService);
+  // 查找：本机应用 / 文件名检索（mdfind + 遍历兜底）与检索日志
+  const appProvider = new AppProvider(platform);
+  const nativeNameProvider = new NativeNameProvider(platform.name, { esPath });
+  const walkNameProvider = new WalkNameProvider();
+  const searchLogger = new SearchLogger(path.join(config.dataDir, 'logs', 'search'));
+  // 查找：内容索引生命周期（S6）；状态经 /ws 推送
+  const searchIndex = new IndexManager({ dataDir: config.dataDir, settings: settingsService, ocr: ocrEngine });
+  searchIndex.init();
+  // 增量更新：启动 30s 后首轮，此后每 10 分钟（仅就绪时执行）
+  searchIndex.startAutoRefresh();
+  // 查找：内容检索（S7）；查询异常回传索引管理器做惰性降级
+  const searchContent = new ContentProvider({
+    dbPath: searchIndex.dbPath,
+    limits: () => withSearchDefaults(settingsService.get()).index,
+    onQueryError: (err) => searchIndex.reportQueryFailure(err),
+  });
+  const localSearch = new SearchOrchestrator({
+    apps: appProvider,
+    native: nativeNameProvider,
+    walk: walkNameProvider,
+    content: searchContent,
+  });
 
   // 流水线：步骤类型注册表 + 等待退出执行器 + 服务 + 异步编排（复用同一 toolGate）
   const pipelineLogRoot = path.join(config.dataDir, 'logs', 'pipeline-runs');
+  // 启动清理一次内联代码临时目录残留（RK-04）
+  sweepStaleInlineDirs(inlineManifestPath);
+  const openService = new OpenService(platform);
   const pipelineKinds = new PipelineStepKindRegistry();
   pipelineKinds.register(createScriptKindHandler());
+  pipelineKinds.register(createOpenKindHandler());
+  pipelineKinds.register(createAppKindHandler());
+  pipelineKinds.register(createBookmarkKindHandler());
   const pipelineScriptRunner = new PipelineScriptRunner(platform);
   const pipelineService = new PipelineService(store, toolService, pipelineKinds, settingsService, pipelineLogRoot);
   const pipelineRuns = new PipelineRunService({
@@ -120,7 +189,9 @@ async function main(): Promise<void> {
     gate: toolGate,
     settings: settingsService,
     kinds: pipelineKinds,
+    open: openService,
     logRoot: pipelineLogRoot,
+    inlineManifestPath,
   });
   // 预执行：执行未保存的草稿，不落库、不产生执行记录（复用同一执行闸门）
   const pipelinePreview = new PipelinePreviewService({
@@ -130,6 +201,8 @@ async function main(): Promise<void> {
     runner: pipelineScriptRunner,
     gate: toolGate,
     kinds: pipelineKinds,
+    open: openService,
+    inlineManifestPath,
   });
 
   // 可执行笔记：共享内核 + 编排（复用工具/流水线执行链路）
@@ -202,7 +275,18 @@ async function main(): Promise<void> {
   registerNoteRoutes(app, noteService, noteAssetService, notebookService, noteExec);
   registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview);
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
-  registerPickerRoutes(app, platform);
+  registerPickerRoutes(app, platform, openService);
+  registerSearchRoutes(app, {
+    settings: settingsService,
+    workbench: workbenchSearch,
+    orchestrator: localSearch,
+    apps: appProvider,
+    platform,
+    logger: searchLogger,
+    indexManager: searchIndex,
+    content: searchContent,
+    capabilities: searchCapabilities,
+  });
   registerAgentRoutes(app, agentService, agentHistory, store);
 
   // WebSocket：状态推送
@@ -238,6 +322,14 @@ async function main(): Promise<void> {
       };
       pipelineRuns.on('progress', onPipeline);
 
+      // 执行期需要用户选择打开方式：推送挂起请求
+      const onOpenWith = (payload: PipelineOpenWithRequest) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'pipeline.openWithRequired', payload }));
+        }
+      };
+      pipelineRuns.on('openWithRequired', onOpenWith);
+
       // 可执行笔记：单元/会话事件逐条推送，前端按 noteId + sessionId 过滤
       const onNoteExec = (payload: NoteExecEvent) => {
         if (socket.readyState === socket.OPEN) {
@@ -246,11 +338,21 @@ async function main(): Promise<void> {
       };
       noteExec.on('progress', onNoteExec);
 
+      // 索引建立/重建进度：状态 + 进度快照
+      const onSearchIndex = (payload: IndexStatus) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ type: 'search.index.progress', payload }));
+        }
+      };
+      searchIndex.on('status', onSearchIndex);
+
       socket.on('close', () => {
         processManager.off('status', onStatus);
         toolBatch.off('progress', onBatch);
         pipelineRuns.off('progress', onPipeline);
+        pipelineRuns.off('openWithRequired', onOpenWith);
         noteExec.off('progress', onNoteExec);
+        searchIndex.off('status', onSearchIndex);
       });
     });
   });

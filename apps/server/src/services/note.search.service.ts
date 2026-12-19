@@ -30,8 +30,8 @@ function toSummary(meta: NoteMeta): NoteSummary {
   return summary;
 }
 
-/** 生成正文命中片段与片段内相对区间 */
-function buildSnippet(
+/** 生成正文命中片段与片段内相对区间（工作台检索复用） */
+export function buildSnippet(
   body: string,
   bodyLower: string,
   keyword: string,

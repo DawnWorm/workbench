@@ -2,18 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import type { Module, Step, HealthCheck } from '@workbench/shared';
 import { api } from '../api/client';
 import { useModuleStatuses } from '../api/useModuleStatuses';
-import { useSearch } from '../api/useSearch';
+import { useEntitySearch } from '../api/useSearch';
 import { StatusDot, useStatusLabel } from '../components/StatusDot';
 import { translateSys, useI18n } from '../i18n';
 import { PipelineEditor } from '../components/PipelineEditor';
 import { ToggleRow, CategoryInput } from '../components/ItemSettings';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { PathPickerInput } from '../components/PathPickerInput';
+import { RiskConfirmHost, useRiskConfirm } from '../components/RiskConfirmHost';
 import { loadViewMode, saveViewMode, type ViewMode } from '../components/viewMode';
 import { loadCollapsed, saveCollapsed } from '../components/collapseState';
 import { useFavoriteToggle, FavToggleButton, FavoriteGroup } from '../components/FavoriteSection';
+import { FocusBanner } from '../components/FocusBanner';
+import { useFocusFilter } from '../hooks/useFocusFilter';
 import { CollapseAllButton } from '../components/CollapseAllButton';
 import { useDragReorder } from '../components/useDragReorder';
+import { notify } from '../components/NoticeHost';
 import { groupByCategory, hasAnyCategory, sortByPinned } from '../components/grouping';
 import {
   IconModules,
@@ -52,8 +56,6 @@ export function ModulesPage() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Module | null>(null);
   const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState('');
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const probeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 正在启动/等待就绪的模块 id → 用于卡片/列表蒙层
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -74,7 +76,8 @@ export function ModulesPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const statuses = useModuleStatuses();
-  const { results, search, active, clear } = useSearch();
+  const { results, search, active, clear } = useEntitySearch('module');
+  const risk = useRiskConfirm();
 
   const load = async () => {
     try {
@@ -102,17 +105,7 @@ export function ModulesPage() {
     void loadCategoryOrder();
   }, []);
 
-  // 提示信息 10 秒后自动隐藏；sticky=true 用于「启动中」等需要持续展示的场景
-  const notify = (msg: string, sticky = false) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setNotice(msg);
-    if (!sticky) {
-      noticeTimerRef.current = setTimeout(() => setNotice(''), 10000);
-    }
-  };
-
   useEffect(() => () => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     if (probeTimerRef.current) clearTimeout(probeTimerRef.current);
   }, []);
 
@@ -149,7 +142,7 @@ export function ModulesPage() {
         if (res.ok) {
           if (popup && !popup.closed) popup.location.href = url;
           else window.open(url, '_blank');
-          notify(t('modules.readyToast', { name }));
+          notify(t('modules.readyToast', { name }), 'success');
           onDone?.();
           return;
         }
@@ -160,7 +153,7 @@ export function ModulesPage() {
       setBusyText(t('modules.busyWaitingSeconds', { seconds: elapsed }));
       if (Date.now() >= deadline) {
         try { popup?.close(); } catch { /* ignore */ }
-        notify(t('modules.readyTimeout'));
+        notify(t('modules.readyTimeout'), 'warning');
         onDone?.();
         return;
       }
@@ -190,18 +183,18 @@ export function ModulesPage() {
     setSearchOpen(false);
   };
 
-  const handleStart = async (m: Module) => {
+  const doStart = async (m: Module) => {
     const needOpen = Boolean(m.openUrl);
     if (probeTimerRef.current) clearTimeout(probeTimerRef.current);
 
     // 点击同步阶段先开占位 tab（规避弹窗拦截），并立即写入「启动中」过渡页，避免白屏
     const popup = needOpen ? window.open('', '_blank') : null;
-    if (needOpen && !popup) notify(t('modules.popupBlocked'));
+    if (needOpen && !popup) notify(t('modules.popupBlocked'), 'warning');
     renderLoadingPage(popup, m.name);
 
     setBusyId(m.id);
     setBusyText(t('modules.busyStarting'));
-    notify(t('modules.startingToast', { name: m.name }), true);
+    notify(t('modules.startingToast', { name: m.name }), 'info', true);
     try {
       const res = await api.post<{ status: { status: string; error?: string }; openUrl?: string }>(
         `/api/modules/${m.id}/start`,
@@ -210,7 +203,7 @@ export function ModulesPage() {
       if (res.status?.status === 'error') {
         try { popup?.close(); } catch { /* ignore */ }
         setBusyId(null);
-        notify(t('modules.startFailed', { message: translateSys(res.status.error) || t('common.error') }));
+        notify(t('modules.startFailed', { message: translateSys(res.status.error) || t('common.error') }), 'error');
         return;
       }
       if (url) {
@@ -220,41 +213,58 @@ export function ModulesPage() {
       } else {
         try { popup?.close(); } catch { /* ignore */ }
         setBusyId(null);
-        notify(t('modules.startedNoUrl', { name: m.name }));
+        notify(t('modules.startedNoUrl', { name: m.name }), 'warning');
       }
     } catch (e) {
       try { popup?.close(); } catch { /* ignore */ }
       setBusyId(null);
-      notify(t('modules.startFailed', { message: (e as Error).message }));
+      notify(t('modules.startFailed', { message: (e as Error).message }), 'error');
     }
   };
 
-  const handleStop = async (m: Module) => {
+  const doStop = async (m: Module) => {
     try {
       await api.post(`/api/modules/${m.id}/stop`);
-      notify(t('modules.stopped', { name: m.name }));
+      notify(t('modules.stopped', { name: m.name }), 'success');
     } catch (e) {
-      notify(t('modules.stopFailed', { message: (e as Error).message }));
+      notify(t('modules.stopFailed', { message: (e as Error).message }), 'error');
     }
+  };
+
+  /** 启停前风险确认（§6.1 全局规范） */
+  const handleStart = (m: Module) => {
+    risk.ask({
+      name: m.name,
+      detail: t('search.entity.module'),
+      onConfirm: () => doStart(m),
+    });
+  };
+
+  const handleStop = (m: Module) => {
+    risk.ask({
+      name: m.name,
+      detail: t('search.entity.module'),
+      onConfirm: () => doStop(m),
+    });
   };
 
   const handleOpen = (m: Module) => {
     if (!m.openUrl) {
-      notify(t('modules.noOpenUrl'));
+      notify(t('modules.noOpenUrl'), 'warning');
       return;
     }
     const win = window.open(m.openUrl, '_blank');
-    if (!win) notify(t('modules.popupBlocked'));
+    if (!win) notify(t('modules.popupBlocked'), 'warning');
   };
 
   /** 快捷切换置顶：已置顶则取消，否则置顶 */
   const handleTogglePin = async (m: Module) => {
     try {
       await api.put(`/api/modules/${m.id}`, { pinned: !m.pinned });
-      notify(t(m.pinned ? 'modules.unpinnedToast' : 'modules.pinnedToast', { name: m.name }));
+      notify(t(m.pinned ? 'modules.unpinnedToast' : 'modules.pinnedToast', { name: m.name }), 'success');
       await load();
     } catch (e) {
-      notify(t('common.opFailed', { message: (e as Error).message }));
+      notify(t('common.opFailed', { message: (e as Error).message }), 'error');
     }
   };
 
@@ -265,6 +275,8 @@ export function ModulesPage() {
   };
 
   const favorites = sortByPinned(modules.filter((m) => m.favorite));
+  // 查找页 ?focus=<id>：只展示单条，跳过收藏/分类/拖拽
+  const focus = useFocusFilter(modules, { loading });
 
   // 无分类时也要让置顶项排最前
   const filtered = sortByPinned(
@@ -280,7 +292,7 @@ export function ModulesPage() {
     kind: 'module',
     baseGroups,
     sortMode,
-    onError: (msg) => notify(t('common.saveOrderFailed', { message: msg })),
+    onError: (msg) => notify(t('common.saveOrderFailed', { message: msg }), 'error'),
   });
   // 最后一个仍展开的分组：添加卡片跟随它，保持网格连续排列
   const lastExpandedKey = groups.filter((g) => !collapsed[g.key]).pop()?.key ?? null;
@@ -498,14 +510,14 @@ export function ModulesPage() {
         />
         <CollapseAllButton
           allCollapsed={allGroupsCollapsed}
-          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode}
+          disabled={!hasAnyCategory(filtered) || groups.length === 0 || sortMode || focus.active}
           onToggle={toggleAllGroups}
         />
         <button
           className={`icon-btn ${sortMode ? 'active-sort' : ''}`}
           onClick={() => (sortMode ? exitSortMode() : setSortMode(true))}
           title={sortMode ? t('common.finishSort') : t('common.reorder')}
-          disabled={active || filtered.length < 2}
+          disabled={active || focus.active || filtered.length < 2}
         >
           <IconSort size={18} />
         </button>
@@ -527,7 +539,6 @@ export function ModulesPage() {
         </div>
       </div>
 
-      {notice && <div className="notice">{notice}</div>}
 
       {sortMode && (
         <div className="sort-hint">
@@ -536,7 +547,15 @@ export function ModulesPage() {
         </div>
       )}
 
-      {loading ? (
+      {focus.focusId && (
+        <FocusBanner name={focus.focused?.name} missing={focus.missing} onClear={focus.clear} />
+      )}
+
+      {focus.active ? (
+        <div className={view === 'card' ? 'grid' : 'list-view'}>
+          {focus.items.map((m) => (view === 'card' ? renderModuleCard(m) : renderModuleRow(m)))}
+        </div>
+      ) : loading ? (
         <div className="empty">
           <div className="empty-icon"><IconModules size={28} /></div>
           <div className="empty-title">{t('common.loading')}</div>
@@ -620,6 +639,8 @@ export function ModulesPage() {
           onSaved={() => void load()}
         />
       )}
+
+      <RiskConfirmHost request={risk.request} onClose={risk.close} />
     </div>
   );
 }

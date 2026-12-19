@@ -98,6 +98,7 @@ async function main(): Promise<void> {
     gate,
     settings: fakeSettings,
     kinds: fakeKinds,
+    open: {} as never,
     logRoot,
   });
 

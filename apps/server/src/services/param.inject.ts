@@ -25,6 +25,12 @@ export interface InjectInput {
   baseEnv?: Record<string, string>;
   /** 解析后的运行时种类（Java 才走 @argfile 分支） */
   runtimeKind?: RuntimeKind;
+  /**
+   * template 注入的替换风格：
+   * - both（默认）：`{{name}}` + `${name}`
+   * - mustache：仅 `{{name}}`（语言代码块，避免误替换 JS 模板字符串 / Java 文本块）
+   */
+  templateStyle?: 'both' | 'mustache';
 }
 
 export interface InjectOutput {
@@ -55,9 +61,10 @@ export function injectParams(input: InjectInput): InjectOutput {
       // 与 ${WB_HOME} 保持一致：裸值替换，不加引号。
       // 脚本里若已写 'BRANCH_{{branch}}'，加引号会变成 'BRANCH_'20261217'' 破坏语法。
       const copy = steps.map((s) => ({ ...s }));
-      copy[0].command = copy[0].command
-        .replaceAll(`{{${p.name}}}`, value)
-        .replaceAll(`\${${p.name}}`, value);
+      copy[0].command = copy[0].command.replaceAll(`{{${p.name}}}`, value);
+      if (input.templateStyle !== 'mustache') {
+        copy[0].command = copy[0].command.replaceAll(`\${${p.name}}`, value);
+      }
       pipeline = { steps: copy };
     }
   }

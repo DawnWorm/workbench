@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { PipelineDef, PipelineRequiredParam, Tool, ToolRunRecord } from '@workbench/shared';
 import { api } from '../../api/client';
 import { translateSys, useI18n } from '../../i18n';
-import { IconChevronDown, IconChevronUp, IconPipelines, IconPlay, IconTools } from '../Icons';
+import { IconChevronDown, IconChevronUp, IconClose, IconEdit, IconPipelines, IconPlay, IconTools } from '../Icons';
 import { MarkdownBlock } from '../agent/MarkdownBlock';
 import { stripStepMarkers } from '../../pipeline/step-markdown';
 import { ParamPromptModal } from '../runtime/ParamPromptModal';
@@ -27,8 +27,74 @@ interface ExecuteResponse {
 
 type LoadStatus = 'loading' | 'ready' | 'notfound' | 'error';
 
-/** 嵌入实体卡片：只读、按名称折叠、按围栏开关提供执行入口 */
-export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; allowExecute: boolean }) {
+/** 把实体当前内容物化为 Markdown，作为笔记内二次编辑的初始草稿（不写回实体） */
+function materializeEntityContent(entity: EmbedEntity, t: (key: string) => string): string {
+  const out: string[] = [];
+  if (entity.kind === 'tool') {
+    const tool = entity.tool;
+    if (tool.description?.trim()) out.push(tool.description.trim(), '');
+    if (tool.type === 'bookmark') {
+      if (tool.bookmark?.url) out.push(`${t('embed.url')}：${tool.bookmark.url}`);
+      return out.join('\n').trim();
+    }
+    if (tool.type === 'app') {
+      if (tool.app?.appId) out.push(`${t('embed.appPath')}：${tool.app.appId}`);
+      return out.join('\n').trim();
+    }
+    if (tool.type === 'file') {
+      if (tool.file?.path) out.push(`${t('embed.path')}：${tool.file.path}`);
+      return out.join('\n').trim();
+    }
+    const steps = tool.command?.start.steps ?? [];
+    out.push(`## ${t('embed.steps')}`, '');
+    if (steps.length === 0) out.push(t('embed.noSteps'), '');
+    steps.forEach((step, index) => {
+      out.push(`${index + 1}. ${step.name || `${t('embed.steps')} ${index + 1}`}`);
+      if (step.command?.trim()) out.push('', '```', step.command.trim(), '```', '');
+    });
+    const params = tool.command?.params ?? [];
+    out.push(`## ${t('embed.params')}`, '');
+    if (params.length === 0) out.push(t('embed.noParams'));
+    else {
+      for (const p of params) {
+        out.push(`- ${p.label || p.name} (${p.type})${p.required ? ' *' : ''}`);
+      }
+    }
+    return out.join('\n').trim();
+  }
+
+  const pipeline = entity.pipeline;
+  const desc = stripStepMarkers(pipeline.description ?? '').trim();
+  if (desc) out.push(desc, '');
+  out.push(`## ${t('embed.steps')}`, '');
+  const steps = pipeline.steps ?? [];
+  if (steps.length === 0) out.push(t('embed.noSteps'));
+  for (const [index, step] of steps.entries()) {
+    out.push(`### ${index + 1}. ${step.name || '—'}`, '');
+    for (const script of step.scripts ?? []) {
+      const refTag = script.source === 'tool' ? `（${t('embed.referencedTool')}）` : '';
+      out.push(`- ${script.label || '—'}${refTag}`);
+      const command = script.source === 'inline' ? script.step?.command?.trim() : '';
+      if (command) out.push('', '```', command, '```', '');
+    }
+  }
+  return out.join('\n').trim();
+}
+
+/** 嵌入实体卡片：只读、按名称折叠、按围栏开关提供执行入口；编辑态支持本地二次编辑内容 */
+export function EmbeddedEntityCard({
+  spec,
+  allowExecute,
+  editable = false,
+  onSaveContent,
+}: {
+  spec: EmbedSpec;
+  allowExecute: boolean;
+  /** 笔记编辑态：允许在笔记内二次编辑嵌入内容（不影响原实体） */
+  editable?: boolean;
+  /** 保存本地内容；传 undefined 表示恢复实体原始内容 */
+  onSaveContent?: (content: string | undefined) => void;
+}) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [status, setStatus] = useState<LoadStatus>('loading');
@@ -41,6 +107,8 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
   const [promptTool, setPromptTool] = useState<Tool | null>(null);
   const [pipelinePrompt, setPipelinePrompt] = useState<{ pipeline: PipelineDef; params: PipelineRequiredParam[] } | null>(null);
   const [openWith, setOpenWith] = useState<{ toolId: string; options: { label: string; command: string }[] } | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
 
   const load = () => {
     setStatus('loading');
@@ -179,6 +247,7 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
       ? entity.tool.description
       : entity.pipeline.description
     : '';
+  const customContent = spec.content?.trim() ?? '';
 
   return (
     <div className="embed-card" data-embed-depth="1">
@@ -203,6 +272,7 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
           {spec.kind === 'tool' ? t('embed.typeTool') : t('embed.typePipeline')}
         </span>
         {entity?.ambiguous && <span className="embed-ambiguous-badge">{t('embed.ambiguousName')}</span>}
+        {customContent && <span className="embed-local-badge">{t('embed.localEdited')}</span>}
         {allowExecute && spec.executable && status === 'ready' && (
           <button
             className="embed-exec-btn"
@@ -216,6 +286,21 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
             {execState === 'running' ? t('embed.executing') : t('common.execute')}
           </button>
         )}
+        {editable && onSaveContent && (
+          <button
+            type="button"
+            className="embed-card-edit"
+            title={t('embed.editContent')}
+            aria-label={t('embed.editContent')}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditDraft(spec.content?.trim() || (entity ? materializeEntityContent(entity, t) : ''));
+              setEditOpen(true);
+            }}
+          >
+            <IconEdit size={13} />
+          </button>
+        )}
         <span className="embed-card-arrow">
           {collapsed ? <IconChevronDown size={15} /> : <IconChevronUp size={15} />}
         </span>
@@ -223,19 +308,30 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
 
       {!collapsed && (
         <div className="embed-card-body">
-          {status === 'loading' && <EmbedFallback kind="loading" />}
-          {status === 'notfound' && <EmbedFallback kind="notfound" />}
-          {status === 'error' && <EmbedFallback kind="error" onRetry={retry} />}
-          {status === 'ready' && entity && (
+          {customContent ? (
             <>
-              {description?.trim() && (
-                <div className="embed-card-desc">
-                  <MarkdownBlock
-                    text={entity.kind === 'pipeline' ? stripStepMarkers(description) : description}
-                  />
-                </div>
+              <div className="embed-card-custom">
+                <MarkdownBlock text={customContent} />
+              </div>
+              {status === 'notfound' && <div className="field-hint">{t('embed.notFound')}</div>}
+            </>
+          ) : (
+            <>
+              {status === 'loading' && <EmbedFallback kind="loading" />}
+              {status === 'notfound' && <EmbedFallback kind="notfound" />}
+              {status === 'error' && <EmbedFallback kind="error" onRetry={retry} />}
+              {status === 'ready' && entity && (
+                <>
+                  {description?.trim() && (
+                    <div className="embed-card-desc">
+                      <MarkdownBlock
+                        text={entity.kind === 'pipeline' ? stripStepMarkers(description) : description}
+                      />
+                    </div>
+                  )}
+                  <EntityReadonly entity={entity} />
+                </>
               )}
-              <EntityReadonly entity={entity} />
             </>
           )}
         </div>
@@ -296,6 +392,60 @@ export function EmbeddedEntityCard({ spec, allowExecute }: { spec: EmbedSpec; al
           }}
           onClose={() => setOpenWith(null)}
         />
+      )}
+
+      {editOpen && (
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            e.stopPropagation();
+            setEditOpen(false);
+          }}
+        >
+          <div className="modal embed-edit-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{t('embed.editTitle')} · {title}</h3>
+              <button className="icon-btn" onClick={() => setEditOpen(false)} title={t('common.close')}>
+                <IconClose size={18} />
+              </button>
+            </div>
+            <div className="field-hint">{t('embed.editHint')}</div>
+            <textarea
+              className="embed-edit-textarea"
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              rows={14}
+              spellCheck={false}
+            />
+            <div className="modal-actions">
+              {customContent && (
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={() => {
+                    setEditOpen(false);
+                    onSaveContent?.(undefined);
+                  }}
+                >
+                  {t('embed.resetContent')}
+                </button>
+              )}
+              <button type="button" className="btn secondary" onClick={() => setEditOpen(false)}>
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setEditOpen(false);
+                  onSaveContent?.(editDraft.trim() ? editDraft : undefined);
+                }}
+              >
+                {t('common.save')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import { preflightSteps } from './shell.preflight.js';
 import type { ToolExecutionGate } from './tool.gate.js';
 import { resolveHomePath, applyHomeToPipeline } from './home.variable.js';
 import type { ToolRunRegistry } from './tool.run.registry.js';
+import { OpenService } from './open.service.js';
 
 /** 文件/系统应用工具的结果 */
 export interface OpenResult {
@@ -34,6 +35,7 @@ export interface ExecuteInput {
 /** 工具执行服务：三类工具的「点击即用」行为 */
 export class ToolExecutor {
   private readonly runner: PipelineRunner;
+  private readonly open: OpenService;
 
   constructor(
     private readonly adapter: PlatformAdapter,
@@ -43,8 +45,11 @@ export class ToolExecutor {
     private readonly gate?: ToolExecutionGate,
     /** 命令类工具运行记录：execute 返回 runId，前端据此轮询真实执行结果 */
     private readonly runs?: ToolRunRegistry,
+    /** 内联代码临时目录 manifest 路径（可选） */
+    private readonly inlineManifestPath?: string,
   ) {
-    this.runner = new PipelineRunner(adapter, logDir);
+    this.runner = new PipelineRunner(adapter, logDir, inlineManifestPath);
+    this.open = new OpenService(adapter);
   }
 
   async execute(tool: Tool, input: ExecuteInput = {}): Promise<OpenResult> {
@@ -194,62 +199,27 @@ export class ToolExecutor {
 
   private async executeFile(tool: Tool): Promise<OpenResult> {
     if (!tool.file) throw new RuntimeError('文件工具缺少配置');
-    const path = tool.file.path;
-    // 用户已配置过打开方式
-    if (tool.file.openWith) {
-      const { execFile } = await import('node:child_process');
-      const { promisify } = await import('node:util');
-      const execFileP = promisify(execFile);
-      try {
-        await execFileP(tool.file.openWith, [path], { shell: true });
-        return { ok: true, message: 'sys:opened' };
-      } catch {
-        // 打开方式失效，回落到默认
-      }
-    }
-    try {
-      await this.adapter.openPath(path);
-      return { ok: true, message: 'sys:opened' };
-    } catch {
-      // 无默认打开方式：返回可选项，让前端弹「打开方式」选择
-      const options = await this.adapter.listOpenWithOptions(path);
-      return {
-        ok: false,
-        message: 'sys:noOpenWith',
-        needsOpenWith: true,
-        openWithOptions: options,
-      };
-    }
+    return this.open.openPath(tool.file.path, { openWith: tool.file.openWith });
   }
 
   private async executeApp(tool: Tool): Promise<OpenResult> {
     if (!tool.app) throw new RuntimeError('系统应用工具缺少配置');
-    try {
-      await this.adapter.openApp(tool.app.appId);
-      return { ok: true, message: 'sys:opened' };
-    } catch (err) {
-      return { ok: false, message: (err as Error).message };
-    }
+    return this.open.openApp(tool.app.appId);
   }
 
   /** 打开书签：用系统默认浏览器打开 URL */
   private async executeBookmark(tool: Tool): Promise<OpenResult> {
     if (!tool.bookmark?.url) return { ok: false, message: '书签缺少 URL 配置' };
-    try {
-      await this.adapter.openUrl(tool.bookmark.url);
-      return { ok: true, message: 'sys:opened' };
-    } catch (err) {
-      return { ok: false, message: (err as Error).message };
-    }
+    return this.open.openUrl(tool.bookmark.url);
   }
 
   /** 获取系统应用图标 */
   async resolveAppIcon(appId: string): Promise<string | undefined> {
-    return this.adapter.resolveAppIcon(appId);
+    return this.open.resolveAppIcon(appId);
   }
 
   /** 检测系统应用是否正在运行 */
   async isAppRunning(appId: string): Promise<boolean> {
-    return this.adapter.isAppRunning(appId);
+    return this.open.isAppRunning(appId);
   }
 }

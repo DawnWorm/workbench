@@ -1,4 +1,4 @@
-import { execFile, exec } from 'node:child_process';
+import { execFile, exec, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
 import type { ResolvedRuntime, Step } from '@workbench/shared';
@@ -21,6 +21,16 @@ export class WinAdapter implements PlatformAdapter {
 
   async openPath(path: string): Promise<void> {
     await execFileP('cmd', ['/c', 'start', '', path]);
+  }
+
+  async revealInFolder(path: string): Promise<void> {
+    // explorer /select 在成功时也常返回非 0 退出码：detached 启动后立即返回，不等待退出
+    await new Promise<void>((resolve) => {
+      const child = spawn('explorer.exe', [`/select,${path}`], { detached: true, stdio: 'ignore' });
+      child.on('error', () => resolve());
+      child.unref();
+      resolve();
+    });
   }
 
   async openUrl(url: string): Promise<void> {
