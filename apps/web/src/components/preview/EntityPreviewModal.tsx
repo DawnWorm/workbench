@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { PipelineDef, PipelineRequiredParam, RiskLevel, Tool } from '@workbench/shared';
+import type { PipelineDef, PipelineRequiredParam, RiskLevel, Tool, ToolParam } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useToolRunning } from '../../api/useToolRunning';
 import { translateSys, useI18n } from '../../i18n';
@@ -22,7 +22,10 @@ import { EntityReadonly } from '../markdown/EntityReadonly';
 import { EmbedFallback } from '../markdown/EmbedFallback';
 import { embedLoader, isNotFoundError, loadEntityById, type EmbedEntity } from '../markdown/embedLoader';
 import { OpenWithModal } from '../OpenWithModal';
+import { ParamPromptModal } from '../runtime/ParamPromptModal';
 import { PipelineParamModal } from '../runtime/PipelineParamModal';
+import { loadToolParamValues, saveParamValues } from '../runtime/paramMemory';
+import { RiskConfirmHost, useRiskConfirm } from '../RiskConfirmHost';
 import { notify } from '../NoticeHost';
 import { PipelineRunHistory } from './PipelineRunHistory';
 
@@ -64,6 +67,10 @@ export function EntityPreviewModal({
   const [showHistory, setShowHistory] = useState(false);
   const [paramList, setParamList] = useState<PipelineRequiredParam[] | null>(null);
   const [executing, setExecuting] = useState(false);
+  // 命令工具执行：用户参数弹窗与风险确认
+  const [toolPromptParams, setToolPromptParams] = useState<ToolParam[] | null>(null);
+  const [runningTool, setRunningTool] = useState(false);
+  const riskConfirm = useRiskConfirm();
 
   const load = () => {
     setStatus('loading');
@@ -134,6 +141,39 @@ export function EntityPreviewModal({
     } catch (e) {
       setActionError((e as Error).message);
     }
+  };
+
+  /** 命令工具：真正执行（参数已收集 / 风险已确认后） */
+  const runCommandTool = async (target: Tool, args?: Record<string, string>) => {
+    setActionError('');
+    setRunningTool(true);
+    try {
+      const res = await api.post<ExecuteResponse>(`/api/tools/${target.id}/execute`, args ? { args } : undefined, { noRetry: true });
+      if (res.ok === false) {
+        setActionError(translateSys(res.message) || res.message);
+      } else {
+        notify(`${target.name}: ${t('common.executeDone')}`, 'success');
+      }
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setRunningTool(false);
+    }
+  };
+
+  /** 命令工具执行入口：有 user 参数先弹窗，再风险确认后执行 */
+  const executeCommandTool = (target: Tool) => {
+    const ask = (target.command?.params ?? []).filter((p) => p.mode === 'user');
+    if (ask.length) {
+      setToolPromptParams(ask);
+      return;
+    }
+    riskConfirm.ask({
+      name: target.name,
+      risk: target.risk,
+      detail: t('embed.typeTool'),
+      onConfirm: () => runCommandTool(target),
+    });
   };
 
   const doRunPipeline = async (target: PipelineDef, args: Record<string, string>) => {
@@ -248,6 +288,17 @@ export function EntityPreviewModal({
                   <IconPlay size={15} />
                 </button>
               )}
+              {tool?.type === 'command' && (
+                <button
+                  className="btn primary small icon"
+                  onClick={() => executeCommandTool(tool)}
+                  title={t('common.execute')}
+                  aria-label={t('common.execute')}
+                  disabled={runningTool}
+                >
+                  <IconPlay size={15} />
+                </button>
+              )}
               {tool?.type === 'file' && tool.file?.path && (
                 <button
                   className="btn secondary small icon"
@@ -354,6 +405,28 @@ export function EntityPreviewModal({
           onClose={() => setOpenWith(null)}
         />
       )}
+
+      {toolPromptParams && tool && (
+        <ParamPromptModal
+          toolName={tool.name}
+          params={toolPromptParams}
+          initial={loadToolParamValues(tool.id)}
+          onSubmit={(values, remember) => {
+            saveParamValues(tool.id, values, remember);
+            const target = tool;
+            setToolPromptParams(null);
+            riskConfirm.ask({
+              name: target.name,
+              risk: target.risk,
+              detail: t('embed.typeTool'),
+              onConfirm: () => runCommandTool(target, values),
+            });
+          }}
+          onClose={() => setToolPromptParams(null)}
+        />
+      )}
+
+      <RiskConfirmHost request={riskConfirm.request} onClose={riskConfirm.close} />
     </div>
   );
 }
