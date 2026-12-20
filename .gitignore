@@ -21,10 +21,14 @@ build/
 .run/
 .trae/
 .workbuddy/
+.claude/
 .screenshots/
 .cache/
 .vite/
 scripts/spikes/
+
+# ===== 本地流程/规范产物（不入库）=====
+openspec/
 
 # ===== 运行期数据（数据库、日志、上传的笔记、会话等）=====
 apps/server/data/
