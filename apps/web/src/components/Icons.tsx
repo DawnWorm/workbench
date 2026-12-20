@@ -246,6 +246,16 @@ export const IconRefresh = wrap(
   </>,
 );
 
+/** 同步滚动：上下双向箭头，表示源码与预览联动 */
+export const IconSyncScroll = wrap(
+  <>
+    <path d="M8 20V4" />
+    <path d="M4.5 7.5 8 4l3.5 3.5" />
+    <path d="M16 4v16" />
+    <path d="M12.5 16.5 16 20l3.5-3.5" />
+  </>,
+);
+
 /** 发送：纸飞机 */
 export const IconSend = wrap(
   <>

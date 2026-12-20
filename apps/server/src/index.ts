@@ -39,14 +39,20 @@ import { NoteService } from './services/note.service.js';
 import { NoteKernelService } from './services/note.kernel.service.js';
 import { NoteExecService } from './services/note.exec.service.js';
 import { createNoteExecOverride } from './services/note.exec.runtime.js';
+import { ExternalMdService } from './services/external-md.service.js';
 import { createPlatformAdapter } from './platform/index.js';
 import { registerModuleRoutes } from './routes/module.routes.js';
 import { registerToolRoutes } from './routes/tool.routes.js';
 import { registerNotebookRoutes } from './routes/notebook.routes.js';
 import { registerNoteRoutes } from './routes/note.routes.js';
+import { registerExternalNoteRoutes } from './routes/external-note.routes.js';
 import { registerMiscRoutes } from './routes/misc.routes.js';
 import { registerPipelineRoutes } from './routes/pipeline.routes.js';
 import { registerPickerRoutes } from './routes/picker.routes.js';
+import { registerSkillRoutes } from './routes/skill.routes.js';
+import { SkillSyncService } from './services/skill-sync.service.js';
+import { registerBackupRoutes } from './routes/backup.routes.js';
+import { BackupService } from './services/backup.service.js';
 import { registerSearchRoutes } from './routes/search.routes.js';
 import { WorkbenchSearchService } from './search/workbench.service.js';
 import { AppProvider } from './search/app.provider.js';
@@ -103,8 +109,8 @@ async function main(): Promise<void> {
   const toolService = new ToolService(store, settingsService);
   // 全局执行闸门：单点与批量共享同一并发上限
   const toolGate = new ToolExecutionGate(config.toolExecConcurrency);
-  // 命令类工具运行记录：execute 返回 runId，前端轮询真实执行结果
-  const toolRuns = new ToolRunRegistry();
+  // 命令类工具运行记录：execute 返回 runId，前端轮询真实执行结果；记录落盘供预览页查看执行明细
+  const toolRuns = new ToolRunRegistry(200, path.join(config.dataDir, 'logs', 'tool-runs'));
   const toolExecutor = new ToolExecutor(
     platform,
     settingsService,
@@ -132,6 +138,10 @@ async function main(): Promise<void> {
   const noteAssetService = new NoteAssetService(notesRoot);
   const notebookService = new NotebookService(store);
   const noteService = new NoteService(store, noteFileService, noteAssetService);
+  // 外部 md 工作区：就地读写外部文件夹，永不入库（内存会话 + 最近文件夹轻量持久）
+  const externalNotes = new ExternalMdService({
+    recentFile: path.join(config.dataDir, 'external-notes-recent.json'),
+  });
   // 查找：内置攻略笔记（S10）；按当前平台幂等种子，不覆盖用户改动
   const guideNotes = new GuideNoteService({ store, files: noteFileService, platform: platform.name });
   guideNotes.ensure();
@@ -269,13 +279,30 @@ async function main(): Promise<void> {
   });
 
   // 路由
-  registerModuleRoutes(app, moduleService, processManager);
-  registerToolRoutes(app, toolService, toolExecutor, toolBatch, toolRuns);
-  registerNotebookRoutes(app, notebookService);
-  registerNoteRoutes(app, noteService, noteAssetService, notebookService, noteExec);
-  registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview);
+  // 删除备份（最近删除）：持久目录 <dataDir>/backups，删除路由统一在删除前写入
+  const backups = new BackupService(path.join(config.dataDir, 'backups'));
+  registerModuleRoutes(app, moduleService, processManager, backups);
+  registerToolRoutes(app, toolService, toolExecutor, toolBatch, toolRuns, backups);
+  registerNotebookRoutes(app, notebookService, backups);
+  registerNoteRoutes(app, noteService, noteAssetService, notebookService, noteExec, backups);
+  registerExternalNoteRoutes(app, externalNotes);
+  registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview, backups);
+  registerBackupRoutes(app, backups, {
+    toolService,
+    pipelineService,
+    noteService,
+    notebookService,
+    moduleService,
+    settingsService,
+  });
   registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
   registerPickerRoutes(app, platform, openService);
+  // 技能同步：把 workbench-skills 源目录按 CLI 映射表同步到目标技能目录
+  const skillSync = new SkillSyncService({
+    sourceDir: config.skillsSourceDir,
+    projectRoot: config.projectRoot,
+  });
+  registerSkillRoutes(app, skillSync);
   registerSearchRoutes(app, {
     settings: settingsService,
     workbench: workbenchSearch,

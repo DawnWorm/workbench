@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "version": "1.0.0",
+  "skills": [
+    {
+      "name": "workbench-tool-manager",
+      "version": "1.0.0",
+      "description": "增删改查工作台工具（命令 / 文件 / 应用 / 书签），写操作经脚本层确认闸门",
+      "entry": "scripts/tool_manager.py",
+      "requires": ["_shared/wb_api.py"]
+    },
+    {
+      "name": "workbench-pipeline-manager",
+      "version": "1.0.0",
+      "description": "增删改查工作台流水线，写操作经脚本层确认闸门",
+      "entry": "scripts/pipeline_manager.py",
+      "requires": ["_shared/wb_api.py"]
+    },
+    {
+      "name": "workbench-note-module-manager",
+      "version": "1.0.0",
+      "description": "增删改查笔记 / 笔记本 / 模块，写操作经脚本层确认闸门",
+      "entry": "scripts/note_module_manager.py",
+      "requires": ["_shared/wb_api.py"]
+    },
+    {
+      "name": "workbench-executor",
+      "version": "1.0.0",
+      "description": "按目标读取现有工具 / 流水线 / 笔记，生成执行计划并说明一致性与风险，确认后执行",
+      "entry": "scripts/executor.py",
+      "requires": ["_shared/wb_api.py"]
+    },
+    {
+      "name": "workbench-doctor",
+      "version": "1.0.0",
+      "description": "体检工具 / 模块 / 流水线的脚本路径、cwd、解释器与应用标识，分级修复或建议删除",
+      "entry": "scripts/repair.py",
+      "requires": ["_shared/wb_api.py", "_shared/downloader.py"]
+    }
+  ]
+}

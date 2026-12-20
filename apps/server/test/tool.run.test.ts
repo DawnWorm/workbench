@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Step } from '@workbench/shared';
 import type { PlatformAdapter } from '../src/platform/adapter.js';
 import { PipelineRunner } from '../src/engine/pipeline.runner.js';
@@ -58,6 +61,34 @@ async function main(): Promise<void> {
     registry.update(record.id, { status: 'succeeded', endedAt: Date.now(), exitCode: 0 });
     assert.equal(registry.get(record.id)?.status, 'succeeded');
     assert.equal(registry.get('missing'), undefined);
+  }
+
+  // 执行日志落盘：元数据 + 输出可跨实例（服务重启）查询
+  {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-runs-'));
+    try {
+      const registry = new ToolRunRegistry(200, root);
+      const run = registry.create({ toolId: 't2', toolName: 'T2', script: 'echo hi' });
+      registry.appendOutput(run.id, 'hello\n');
+      registry.appendOutput(run.id, 'world\n');
+      registry.finish(run.id, { status: 'succeeded', endedAt: Date.now(), exitCode: 0 });
+
+      assert.deepEqual(registry.readOutput(run.id), { log: 'hello\nworld\n', truncated: false });
+
+      // 新实例模拟服务重启：从磁盘读取历史与日志
+      const reloaded = new ToolRunRegistry(200, root);
+      const list = reloaded.listByTool('t2');
+      assert.equal(list.length, 1, '磁盘记录应可被新实例列出');
+      assert.equal(list[0].id, run.id);
+      assert.equal(list[0].status, 'succeeded');
+      assert.equal(list[0].script, 'echo hi');
+      assert.deepEqual(reloaded.readOutput(run.id), { log: 'hello\nworld\n', truncated: false });
+
+      // 只返回该工具的记录
+      assert.equal(reloaded.listByTool('other').length, 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }
 
   console.log('tool.run.test: OK');

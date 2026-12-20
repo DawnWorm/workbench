@@ -20,6 +20,7 @@ import { useDragReorder } from '../components/useDragReorder';
 import { NoteCard } from '../components/notes/NoteCard';
 import { NoteRow } from '../components/notes/NoteRow';
 import { NoteEditorView } from '../components/notes/NoteEditorView';
+import { ExternalNotesView } from '../components/notes/ExternalNotesView';
 import { NotePreviewModal } from '../components/notes/NotePreviewModal';
 import { NotebookManagerModal } from '../components/notes/NotebookManagerModal';
 import { NoteTransferModal } from '../components/notes/NoteTransferModal';
@@ -41,6 +42,7 @@ import {
   IconCircleSlash,
   IconClose,
   IconDownload,
+  IconFolder,
   IconInbox,
   IconListView,
   IconMore,
@@ -90,6 +92,8 @@ export function NotesPage() {
     notebookId?: string;
     initialDraft?: NoteDraftRecord;
   } | null>(null);
+  // 外部 md 工作区：全页替换（复用 editorFor 的全页模式）
+  const [externalOpen, setExternalOpen] = useState(false);
   // 本地临时草稿（意外退出后可恢复）：进入列表时读取
   const [storedDrafts, setStoredDrafts] = useState<NoteDraftRecord[]>(() => listDrafts());
   // 外部 Markdown 导入草稿队列：全页编辑器逐篇确认
@@ -443,6 +447,28 @@ export function NotesPage() {
 
   // 全页编辑器：新建 / 编辑 / Markdown 导入草稿队列均铺满内容区，不再使用弹窗
   const editingDraft = drafts[draftIndex];
+  // 外部 md 工作区：全页替换，转为超级笔记后进入导入草稿队列
+  if (externalOpen) {
+    return (
+      <ExternalNotesView
+        onClose={() => setExternalOpen(false)}
+        onConvertToNote={(draft) => {
+          setExternalOpen(false);
+          setDrafts([
+            {
+              draftId: `external-${Date.now()}`,
+              name: draft.name,
+              body: draft.body,
+              sourceFiles: draft.sourceFiles,
+              unresolvedRefs: [],
+              executable: draft.executable,
+            },
+          ]);
+          setDraftIndex(0);
+        }}
+      />
+    );
+  }
   if (editorFor || editingDraft) {
     return (
       <NoteEditorView
@@ -503,11 +529,8 @@ export function NotesPage() {
           <IconPlus size={16} /> {t('notes.createTitle')}
         </button>
         <div className="toolbar-group toolbar-data">
-          <button className="btn small secondary" onClick={() => openTransfer('import')} title={t('notes.menuImport')}>
-            <IconUpload size={15} /> <span className="btn-label">{t('common.import')}</span>
-          </button>
-          <button className="btn small secondary" onClick={() => openTransfer('export')} disabled={notes.length === 0} title={t('notes.menuExport')}>
-            <IconDownload size={15} /> <span className="btn-label">{t('common.export')}</span>
+          <button className="btn small secondary" onClick={() => setExternalOpen(true)} title={t('externalNotes.openHint')}>
+            <IconFolder size={15} /> <span className="btn-label">{t('externalNotes.openFolder')}</span>
           </button>
         </div>
         <div className="toolbar-spacer" />
@@ -611,6 +634,13 @@ export function NotesPage() {
             <>
               <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
               <div className="dropdown-menu">
+                <button onClick={() => { setMenuOpen(false); openTransfer('import'); }}>
+                  <IconUpload size={16} /> {t('common.import')}
+                </button>
+                <button onClick={() => { setMenuOpen(false); openTransfer('export'); }} disabled={notes.length === 0}>
+                  <IconDownload size={16} /> {t('common.export')}
+                </button>
+                <div className="dropdown-sep" />
                 <button onClick={() => enterMode('deleteSingle')} disabled={notes.length === 0}>
                   <IconTrash size={16} /> {t('notes.menuDelete')}
                 </button>

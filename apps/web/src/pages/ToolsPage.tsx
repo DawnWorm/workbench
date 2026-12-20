@@ -969,6 +969,9 @@ export function ToolsPage() {
   return (
     <div className={batchMode ? 'batch-mode' : undefined}>
       <div className="toolbar">
+        <button className="btn small toolbar-create" onClick={openCreate}>
+          <IconPlus size={16} /> {tr('tools.addTitle')}
+        </button>
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
           {searchOpen ? (

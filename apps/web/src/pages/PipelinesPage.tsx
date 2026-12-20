@@ -542,14 +542,6 @@ export function PipelinesPage() {
         <button className="btn small toolbar-create" onClick={() => navigate('/pipelines/new')}>
           <IconPlus size={16} /> {tr('pipelines.createAction')}
         </button>
-        <div className="toolbar-group toolbar-data">
-          <button className="btn small secondary" onClick={() => setTransfer('import')} title={tr('pipelines.importTitle')}>
-            <IconUpload size={15} /> <span className="btn-label">{tr('common.import')}</span>
-          </button>
-          <button className="btn small secondary" onClick={() => setTransfer('export')} disabled={pipelines.length === 0} title={tr('pipelines.exportTitle')}>
-            <IconDownload size={15} /> <span className="btn-label">{tr('common.export')}</span>
-          </button>
-        </div>
         <div className="toolbar-spacer" />
         <div className={`search-inline ${searchOpen ? 'open' : ''}`}>
           {searchOpen ? (
@@ -604,6 +596,13 @@ export function PipelinesPage() {
             <>
               <div className="menu-backdrop" onClick={() => setToolbarMenuOpen(false)} />
               <div className="dropdown-menu">
+                <button onClick={() => { setToolbarMenuOpen(false); setTransfer('import'); }}>
+                  <IconUpload size={16} /> {tr('common.import')}
+                </button>
+                <button onClick={() => { setToolbarMenuOpen(false); setTransfer('export'); }} disabled={pipelines.length === 0}>
+                  <IconDownload size={16} /> {tr('common.export')}
+                </button>
+                <div className="dropdown-sep" />
                 <button
                   className={sortMode ? 'active' : ''}
                   onClick={() => { setToolbarMenuOpen(false); sortMode ? exitSortMode() : setSortMode(true); }}

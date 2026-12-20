@@ -551,6 +551,8 @@ export interface Settings {
   pipelineCategoryOrder?: string[];
   /** 智能体设置（生效智能体 / 默认模型与权限） */
   agent?: AgentSettings;
+  /** 技能同步设置（层级 / 启用智能体后自动同步） */
+  skillSync?: SkillSyncSettings;
   /** 界面语言 */
   language?: UILanguage;
   /** 查找与索引（默认检索目录 / 内容检索开关 / 索引清单） */
@@ -603,7 +605,7 @@ export interface ToolBatchProgress {
 /** 命令类工具的真实执行状态 */
 export type ToolRunStatus = 'running' | 'succeeded' | 'failed';
 
-/** 命令类工具的运行记录（内存态，服务重启后清空） */
+/** 命令类工具的运行记录（落盘后可跨服务重启查询执行记录） */
 export interface ToolRunRecord {
   id: string;
   toolId: string;
@@ -618,6 +620,8 @@ export interface ToolRunRecord {
   script?: string;
   /** 最近输出片段（截断） */
   outputTail?: string;
+  /** 完整输出日志是否因超过上限被截断 */
+  logTruncated?: boolean;
 }
 
 /** 批量执行提交结果 */
@@ -840,6 +844,92 @@ export type AgentChatEvent =
 /** 交互方式 */
 export type AgentChatMode = 'chat' | 'terminal';
 
+/** 技能同步层级：项目级（当前工作台目录）/ 用户级（全局）/ 两者 */
+export type SkillSyncScope = 'project' | 'user' | 'both';
+
+/** 技能同步设置 */
+export interface SkillSyncSettings {
+  scope: SkillSyncScope;
+  /** 启用智能体成功后是否自动同步技能 */
+  autoOnActivate: boolean;
+}
+
+/** 单个技能的同步动作 */
+export type SkillSyncAction = 'created' | 'updated' | 'skipped' | 'conflict' | 'unsupported' | 'error';
+
+/** 单个技能的同步结果 */
+export interface SkillSyncItem {
+  name: string;
+  version: string;
+  action: SkillSyncAction;
+  /** 实际写入 / 冲突所在的技能目录 */
+  targetPath?: string;
+  /** 附加说明（不支持原因 / 错误信息 / 跳过原因） */
+  message?: string;
+}
+
+/** 版本冲突（目标已存在且版本不同，不静默覆盖） */
+export interface SkillSyncConflict {
+  name: string;
+  sourceVersion: string;
+  targetVersion: string;
+  targetPath: string;
+}
+
+/** 技能同步结果 */
+export interface SkillSyncResult {
+  agentId: AgentId;
+  scope: SkillSyncScope;
+  /** 实际写入的技能根目录（scope=both 时两条） */
+  targetDirs: string[];
+  items: SkillSyncItem[];
+  /** 成功写入（created + updated）数量 */
+  synced: number;
+  /** 跳过（skipped + unsupported）数量 */
+  skipped: number;
+  conflicts: SkillSyncConflict[];
+  errors: { name: string; message: string }[];
+}
+
+// ---------- 删除备份（最近删除） ----------
+
+/** 可备份的实体类型 */
+export type BackupKind = 'tool' | 'pipeline' | 'note' | 'notebook' | 'module';
+
+/** 单个备份文件内容（服务端写入 data/backups/<kind>-<id>-<ts>.json） */
+export interface BackupRecord {
+  version: 1;
+  kind: BackupKind;
+  /** 删除前实体的 id */
+  entityId: string;
+  /** 展示名 */
+  name: string;
+  deletedAt: number;
+  /** 删除前的完整实体快照 */
+  entity: Record<string, unknown>;
+}
+
+/** 最近删除列表项 */
+export interface BackupSummary {
+  /** 备份文件名（不含目录，用于恢复 / URL 编码） */
+  file: string;
+  kind: BackupKind;
+  entityId: string;
+  name: string;
+  deletedAt: number;
+  size: number;
+}
+
+export interface BackupListResult {
+  items: BackupSummary[];
+  /** 当前备份持久目录（实际绝对路径） */
+  dir: string;
+  /** 按设置中的本机 Home 目录缩写后的展示路径（如 ~/tools/...） */
+  displayDir?: string;
+  /** 当前设置中的本机 Home 目录（若有） */
+  home?: string;
+}
+
 /** 单个智能体的设置 */
 export interface AgentPerAgentSettings {
   /** '' / undefined = 跟随 CLI 默认 */
@@ -1000,6 +1090,51 @@ export interface NoteReorderPayload {
   order: Record<string, number>;
   /** 笔记本分组顺序（id 数组；未归属用 '' 表示，排最后） */
   notebookOrder?: string[];
+}
+
+/* ===== 外部笔记工作区（就地读写外部 md 文件夹，永不写入工作台数据库） ===== */
+
+/** 外部工作区中的单个 md 文件引用（仅元信息，不含正文） */
+export interface ExternalNoteRef {
+  /** 相对工作区根目录的路径（使用 / 分隔） */
+  relPath: string;
+  /** 文件名（含扩展名） */
+  name: string;
+  /** 文件修改时间（毫秒时间戳） */
+  mtimeMs: number;
+  /** 文件体积（字节） */
+  size: number;
+}
+
+/** 外部工作区文件清单（GET /api/external-notes/:sid/files） */
+export interface ExternalWorkspaceFiles {
+  /** 工作区根目录绝对路径 */
+  root: string;
+  files: ExternalNoteRef[];
+}
+
+/** 读取单个外部 md 正文（GET /api/external-notes/:sid/file） */
+export interface ExternalFileRead {
+  body: string;
+  /** 读取时的修改时间（毫秒时间戳），作为保存基线 */
+  mtimeMs: number;
+  /** 原始换行风格，写回时保留 */
+  eol: 'lf' | 'crlf';
+}
+
+/** 写回外部 md 正文（PUT /api/external-notes/:sid/file） */
+export interface ExternalFileWriteInput {
+  /** 相对工作区根目录的路径 */
+  path: string;
+  body: string;
+  /** 客户端读取时的 mtimeMs；与服务端当前值不一致时触发 409 冲突 */
+  expectedMtimeMs: number;
+}
+
+/** 最近打开的外部文件夹（仅存路径与打开时间，不存内容） */
+export interface ExternalRecentFolder {
+  path: string;
+  openedAt: number;
 }
 
 /** 智能体设置 */

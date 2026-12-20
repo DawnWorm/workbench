@@ -1,4 +1,8 @@
 import type {
+  ExternalFileRead,
+  ExternalFileWriteInput,
+  ExternalRecentFolder,
+  ExternalWorkspaceFiles,
   Note,
   NoteColorKey,
   NoteExecConfig,
@@ -87,3 +91,35 @@ export const notesApi = {
   getExecRun: (noteId: string, runId: string) =>
     api.get<NoteExecRunDetail>(`/api/notes/${noteId}/exec/runs/${runId}`),
 };
+
+/** 外部 md 工作区会话打开结果 */
+export interface ExternalWorkspaceOpen extends ExternalWorkspaceFiles {
+  sessionId: string;
+}
+
+const EXTERNAL_BASE = import.meta.env?.VITE_API_BASE ?? '';
+
+/**
+ * 外部 md 工作区请求封装：就地读写磁盘上的 md，永不写入工作台数据库。
+ * 所有会话级请求用 noRetry，避免写回被自动重试。
+ */
+export const externalNotesApi = {
+  open: (path: string) =>
+    api.post<ExternalWorkspaceOpen>('/api/external-notes/open', { path }, { noRetry: true }),
+  listFiles: (sid: string) =>
+    api.get<ExternalWorkspaceFiles>(`/api/external-notes/${sid}/files`, { noRetry: true }),
+  readFile: (sid: string, path: string) =>
+    api.get<ExternalFileRead>(
+      `/api/external-notes/${sid}/file?path=${encodeURIComponent(path)}`,
+      { noRetry: true },
+    ),
+  writeFile: (sid: string, input: ExternalFileWriteInput) =>
+    api.put<{ mtimeMs: number }>(`/api/external-notes/${sid}/file`, input),
+  close: (sid: string) =>
+    api.post<{ ok: true }>(`/api/external-notes/${sid}/close`, {}, { noRetry: true }),
+  recent: () => api.get<{ folders: ExternalRecentFolder[] }>('/api/external-notes/recent'),
+  /** 只读资源绝对 URL（供 Markdown 预览解析相对引用） */
+  resourceUrl: (sid: string, path: string) =>
+    `${EXTERNAL_BASE}/api/external-notes/${sid}/resource?path=${encodeURIComponent(path)}`,
+};
+

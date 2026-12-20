@@ -28,6 +28,7 @@ import { loadToolParamValues, saveParamValues } from '../runtime/paramMemory';
 import { RiskConfirmHost, useRiskConfirm } from '../RiskConfirmHost';
 import { notify } from '../NoticeHost';
 import { PipelineRunHistory } from './PipelineRunHistory';
+import { ToolRunHistory } from './ToolRunHistory';
 
 interface ExecuteResponse {
   ok: boolean;
@@ -277,6 +278,16 @@ export function EntityPreviewModal({
                   <IconHistory size={15} />
                 </button>
               )}
+              {kind === 'tool' && tool?.type === 'command' && (
+                <button
+                  className="btn secondary small icon"
+                  onClick={() => setShowHistory(true)}
+                  title={t('toolRun.history')}
+                  aria-label={t('toolRun.history')}
+                >
+                  <IconHistory size={15} />
+                </button>
+              )}
               {kind === 'pipeline' && (
                 <button
                   className="btn primary small icon"
@@ -378,6 +389,20 @@ export function EntityPreviewModal({
               </button>
             </div>
             <PipelineRunHistory pipelineId={entityId} hideTitle />
+          </div>
+        </div>
+      )}
+
+      {showHistory && kind === 'tool' && tool?.type === 'command' && (
+        <div className="modal-overlay">
+          <div className="modal exec-history-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{t('toolRun.history')}</h3>
+              <button className="icon-btn" onClick={() => setShowHistory(false)} title={t('common.close')}>
+                <IconClose size={18} />
+              </button>
+            </div>
+            <ToolRunHistory toolId={entityId} hideTitle />
           </div>
         </div>
       )}

@@ -13,7 +13,8 @@ import type { NoteService } from '../services/note.service.js';
 import type { NoteAssetService, NoteAssetInput } from '../services/note.asset.service.js';
 import type { NoteExecService } from '../services/note.exec.service.js';
 import type { NotebookService } from '../services/notebook.service.js';
-import { ValidationError } from '../errors.js';
+import type { BackupService } from '../services/backup.service.js';
+import { NotFoundError, ValidationError } from '../errors.js';
 
 /** 上传 / 导入路由的请求体上限 */
 const BODY_LIMIT = 20 * 1024 * 1024;
@@ -46,6 +47,7 @@ export function registerNoteRoutes(
   noteAssetService: NoteAssetService,
   _notebookService: NotebookService,
   noteExec: NoteExecService,
+  backups: BackupService,
 ): void {
   // ---------- 静态段（先于 :id） ----------
 
@@ -87,7 +89,20 @@ export function registerNoteRoutes(
   );
 
   app.post<{ Body: { ids?: string[] } }>('/api/notes/batch-delete', async (req) => {
-    const deleted = noteService.batchRemove(req.body?.ids ?? []);
+    const ids = req.body?.ids ?? [];
+    let deleted = 0;
+    for (const id of ids) {
+      let note;
+      try {
+        note = noteService.get(id);
+      } catch (err) {
+        if (err instanceof NotFoundError) continue;
+        throw err;
+      }
+      backups.save('note', note);
+      noteService.remove(id);
+      deleted += 1;
+    }
     return { deleted };
   });
 
@@ -147,6 +162,8 @@ export function registerNoteRoutes(
   );
 
   app.delete<{ Params: { id: string } }>('/api/notes/:id', async (req, reply) => {
+    const note = noteService.get(req.params.id);
+    backups.save('note', note);
     noteService.remove(req.params.id);
     return reply.status(204).send();
   });

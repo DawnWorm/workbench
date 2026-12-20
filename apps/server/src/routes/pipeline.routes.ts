@@ -3,6 +3,7 @@ import type { PipelineStep } from '@workbench/shared';
 import type { PipelineService, PipelineInput } from '../services/pipeline.service.js';
 import type { PipelineRunService } from '../services/pipeline.run.service.js';
 import type { PipelinePreviewService } from '../services/pipeline.preview.service.js';
+import type { BackupService } from '../services/backup.service.js';
 import { ValidationError } from '../errors.js';
 
 /**
@@ -14,6 +15,7 @@ export function registerPipelineRoutes(
   pipelineService: PipelineService,
   pipelineRunService: PipelineRunService,
   previewService: PipelinePreviewService,
+  backups: BackupService,
 ): void {
   // A1 列表
   app.get('/api/pipelines', async () => pipelineService.list());
@@ -90,6 +92,8 @@ export function registerPipelineRoutes(
 
   // A6 删除
   app.delete<{ Params: { id: string } }>('/api/pipelines/:id', async (req, reply) => {
+    const pipeline = pipelineService.get(req.params.id);
+    backups.save('pipeline', pipeline);
     pipelineService.remove(req.params.id);
     return reply.status(204).send();
   });

@@ -128,7 +128,7 @@ export class ToolExecutor {
     const finalizeIfDone = () => {
       if (!run || pending > 0) return;
       if (exitError) {
-        this.runs?.update(run.id, {
+        this.runs?.finish(run.id, {
           status: 'failed',
           endedAt: Date.now(),
           exitCode: exitError.code ?? undefined,
@@ -138,7 +138,7 @@ export class ToolExecutor {
           outputTail: tail(exitError.output),
         });
       } else {
-        this.runs?.update(run.id, {
+        this.runs?.finish(run.id, {
           status: 'succeeded',
           endedAt: Date.now(),
           exitCode,
@@ -160,9 +160,13 @@ export class ToolExecutor {
         // 入口已做全量预检，避免 runner 内重复预检
         skipPreflight: true,
         observer: { onStepStart: () => { pending += 1; } },
-        onStepExit: (_index, _step, code, signal, output) => {
+        onStepExit: (_index, step, code, signal, output) => {
           pending -= 1;
           lastOutput = output;
+          // 执行日志：按步骤追加完整输出，供预览页「执行记录」查看明细
+          if (run && output) {
+            this.runs?.appendOutput(run.id, `\n===== ${step.name || 'step'} =====\n${output}`);
+          }
           if (code !== null) exitCode = code;
           if (signal || (code !== null && code !== 0)) {
             if (!exitError) exitError = { code, signal, output };

@@ -818,6 +818,7 @@ export class Store {
       theme: 'system',
       navPosition: 'left',
       agent: { activeId: null, mode: 'chat' },
+      skillSync: { scope: 'project', autoOnActivate: true },
     };
     const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get('app') as
       | { value: string }

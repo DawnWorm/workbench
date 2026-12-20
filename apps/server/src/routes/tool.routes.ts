@@ -5,6 +5,7 @@ import type { ToolExecutor } from '../services/tool.executor.js';
 import type { ToolBatchService } from '../services/tool.batch.js';
 import type { ToolRunRegistry } from '../services/tool.run.registry.js';
 import type { RuntimeSyncSelections, ToolInput } from '../services/tool.service.js';
+import type { BackupService } from '../services/backup.service.js';
 import { AppError } from '../errors.js';
 import { detectInterpreter, listInterpreters, clearWhichCache, clearDetectCache } from '../services/runtime.detector.js';
 import { inspectParams } from '../services/param.inspector.js';
@@ -17,6 +18,7 @@ export function registerToolRoutes(
   toolExecutor: ToolExecutor,
   toolBatch: ToolBatchService,
   toolRuns: ToolRunRegistry,
+  backups: BackupService,
 ): void {
   app.get('/api/tools', async () => toolService.list());
 
@@ -33,6 +35,8 @@ export function registerToolRoutes(
   });
 
   app.delete<{ Params: { id: string } }>('/api/tools/:id', async (req, reply) => {
+    const tool = toolService.get(req.params.id);
+    backups.save('tool', tool);
     await toolService.remove(req.params.id);
     return reply.status(204).send();
   });
@@ -51,6 +55,20 @@ export function registerToolRoutes(
     const run = toolRuns.get(req.params.runId);
     if (!run) throw new AppError('RUN_NOT_FOUND', 'sys:notFound', 404);
     return run;
+  });
+
+  // 某工具的历史执行记录（预览页「执行记录」明细）
+  app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(
+    '/api/tools/:id/runs',
+    async (req) => {
+      const limit = Number(req.query.limit ?? 20);
+      return toolRuns.listByTool(req.params.id, Number.isFinite(limit) && limit > 0 ? limit : 20);
+    },
+  );
+
+  // 某次运行的完整输出日志（执行记录明细中查看）
+  app.get<{ Params: { runId: string } }>('/api/tools/runs/:runId/log', async (req) => {
+    return toolRuns.readOutput(req.params.runId);
   });
 
   // 批量执行：入队后按全局并发上限执行，进度经 /ws 推送

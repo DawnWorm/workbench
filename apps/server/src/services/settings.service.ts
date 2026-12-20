@@ -1,4 +1,4 @@
-import type { AgentSettings, Settings } from '@workbench/shared';
+import type { AgentSettings, Settings, SkillSyncSettings } from '@workbench/shared';
 import { AGENT_IDS, type AgentId } from '@workbench/shared';
 import { Store } from '../store/store.js';
 import { ValidationError } from '../errors.js';
@@ -26,6 +26,9 @@ export class SettingsService {
     }
     if (input.language !== undefined && !['zh', 'en'].includes(input.language)) {
       throw new ValidationError('界面语言无效（只能是 zh 或 en）');
+    }
+    if (input.skillSync !== undefined) {
+      this.validateSkillSync(input.skillSync);
     }
     if (input.runtime !== undefined && (typeof input.runtime !== 'object' || input.runtime === null)) {
       throw new ValidationError('运行时设置无效');
@@ -77,6 +80,14 @@ export class SettingsService {
       next.settingsVersion = (current.settingsVersion ?? 0) + 1;
     }
 
+    // 技能同步设置做一层合并，旧数据缺字段时补默认值
+    if (input.skillSync !== undefined) {
+      next.skillSync = {
+        ...(current.skillSync ?? { scope: 'project', autoOnActivate: true }),
+        ...input.skillSync,
+      };
+    }
+
     // 智能体设置做一层合并，避免前端只传部分字段时把 perAgent 覆盖掉
     if (input.agent !== undefined) {
       const prev = current.agent ?? { mode: 'chat' as const };
@@ -92,6 +103,18 @@ export class SettingsService {
 
     this.store.saveSettings(next);
     return next;
+  }
+
+  private validateSkillSync(skillSync: SkillSyncSettings): void {
+    if (!skillSync || typeof skillSync !== 'object') {
+      throw new ValidationError('技能同步设置无效');
+    }
+    if (!['project', 'user', 'both'].includes(skillSync.scope)) {
+      throw new ValidationError('技能同步层级无效（只能是 project / user / both）');
+    }
+    if (typeof skillSync.autoOnActivate !== 'boolean') {
+      throw new ValidationError('技能自动同步开关无效');
+    }
   }
 
   private validateAgent(agent: AgentSettings): void {

@@ -1,11 +1,47 @@
 import 'dotenv/config';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentId } from '@workbench/shared';
+
+/** 单个 CLI 的技能目录映射 */
+export interface SkillDirMapping {
+  /** 探测目录（相对用户主目录）：存在才视为已安装、支持技能同步 */
+  probe: string;
+  /** 项目级技能根目录（相对项目根） */
+  project: string;
+  /** 用户级技能根目录（相对用户主目录） */
+  user: string;
+  /** 目录规范是否已实测确认（false = 待验证） */
+  verified: boolean;
+}
+
+/**
+ * CLI → 技能目录映射表。
+ *
+ * 已实测：claude（~/.claude/skills）、workbuddy-code（~/.workbuddy/skills）、
+ * trae（~/.trae/skills，仓库内 .trae/skills 先例）。
+ * 待验证：codex / qoder 的项目级目录规范（用户级已见到 ~/.codex/skills、~/.qoder/skills）；
+ * dsh 本机无 ~/.dsh，同步时按 unsupported 跳过。
+ */
+export const SKILL_DIR_MAP: Partial<Record<AgentId, SkillDirMapping>> = {
+  claude: { probe: '.claude', project: '.claude/skills', user: '.claude/skills', verified: true },
+  'workbuddy-code': { probe: '.workbuddy', project: '.workbuddy/skills', user: '.workbuddy/skills', verified: true },
+  trae: { probe: '.trae', project: '.trae/skills', user: '.trae/skills', verified: true },
+  // 待验证：项目级目录规范
+  codex: { probe: '.codex', project: '.codex/skills', user: '.codex/skills', verified: false },
+  qoder: { probe: '.qoder', project: '.qoder/skills', user: '.qoder/skills', verified: false },
+  dsh: { probe: '.dsh', project: '.dsh/skills', user: '.dsh/skills', verified: false },
+};
 
 /** 集中配置：全部来自环境变量，启动时校验，快速失败 */
 export interface AppConfig {
   host: string;
   port: number;
   dataDir: string;
+  /** 工作台项目根（技能同步的项目级落点） */
+  projectRoot: string;
+  /** 技能源目录（git 跟踪） */
+  skillsSourceDir: string;
   corsOrigins: string[];
   logLevel: string;
   /** 工具执行全局并发上限（同时启动的工具数） */
@@ -58,6 +94,12 @@ export function loadConfig(): AppConfig {
   const host = process.env.HOST ?? '127.0.0.1';
   const port = parsePort(process.env.PORT, 8787);
   const dataDir = path.resolve(process.env.DATA_DIR ?? './data');
+  // 工作台项目根：默认按服务端模块位置推导（apps/server/src|dist → 仓库根），可用 WORKBENCH_PROJECT_ROOT 覆盖
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const projectRoot = path.resolve(
+    process.env.WORKBENCH_PROJECT_ROOT ?? path.resolve(moduleDir, '../../..'),
+  );
+  const skillsSourceDir = path.join(projectRoot, 'workbench-skills');
   const corsOrigins = (process.env.CORS_ORIGIN ?? 'http://127.0.0.1:5173')
     .split(',')
     .map((s) => s.trim())
@@ -152,6 +194,8 @@ export function loadConfig(): AppConfig {
     host,
     port,
     dataDir,
+    projectRoot,
+    skillsSourceDir,
     corsOrigins,
     logLevel,
     toolExecConcurrency,

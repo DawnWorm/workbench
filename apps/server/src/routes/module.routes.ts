@@ -2,12 +2,14 @@ import type { FastifyInstance } from 'fastify';
 import type { ModuleService } from '../services/module.service.js';
 import type { ProcessManager } from '../engine/process.manager.js';
 import type { ModuleInput } from '../services/module.service.js';
+import type { BackupService } from '../services/backup.service.js';
 
 /** 模块路由：控制器只解析请求、调用服务、格式化响应 */
 export function registerModuleRoutes(
   app: FastifyInstance,
   moduleService: ModuleService,
   processManager: ProcessManager,
+  backups: BackupService,
 ): void {
   app.get('/api/modules', async () => moduleService.list());
 
@@ -27,6 +29,8 @@ export function registerModuleRoutes(
   );
 
   app.delete<{ Params: { id: string } }>('/api/modules/:id', async (req, reply) => {
+    const mod = moduleService.get(req.params.id);
+    backups.save('module', mod);
     await moduleService.remove(req.params.id);
     return reply.status(204).send();
   });

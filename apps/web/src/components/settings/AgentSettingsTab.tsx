@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n';
 import { PathPickerInput } from '../PathPickerInput';
 import { IconRefresh } from '../Icons';
 import { requestApplyAgentSettings } from '../../agent/agentSettingsBus';
+import { SkillSyncPanel } from './SkillSyncPanel';
 
 const RISK_KEY: Record<string, string> = {
   safe: 'risk.safe',
@@ -29,6 +30,8 @@ export function AgentSettingsTab() {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // setActive 后触发技能同步：token 变化即触发一次，同步失败不影响生效
+  const [autoSync, setAutoSync] = useState<{ agentId: AgentId; token: number } | null>(null);
 
   const agentSettings: AgentSettings = settings?.agent ?? { activeId: null, mode: 'chat' };
 
@@ -104,7 +107,13 @@ export function AgentSettingsTab() {
   /** 设为当前智能体：保存成功后询问是否立即生效 */
   const setActive = async (id: AgentId): Promise<void> => {
     if (agentSettings.activeId === id) return; // 已是显式生效智能体，无需重复处理
-    if (await save({ activeId: id })) askApplyNow();
+    if (await save({ activeId: id })) {
+      // 技能同步失败不阻断「设为当前智能体」：仅提示，不影响生效
+      if (settings?.skillSync?.autoOnActivate !== false) {
+        setAutoSync({ agentId: id, token: Date.now() });
+      }
+      askApplyNow();
+    }
   };
 
   /** 修改默认模型/权限：仅当该智能体为当前生效智能体时，才询问是否立即生效 */
@@ -278,6 +287,16 @@ export function AgentSettingsTab() {
         </div>
         {saving && <div className="badge" style={{ marginTop: 16 }}>{t('settings.agent.savingLabel')}</div>}
       </div>
+
+      {settings && (
+        <SkillSyncPanel
+          settings={settings}
+          activeAgentId={agentSettings.activeId}
+          fallbackAgentId={firstAvailable?.id}
+          onSaved={setSettings}
+          autoSync={autoSync}
+        />
+      )}
     </>
   );
 }
