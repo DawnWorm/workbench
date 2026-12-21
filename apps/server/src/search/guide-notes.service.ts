@@ -24,6 +24,128 @@ interface GuideDef {
 
 const line = (...parts: string[]): string => parts.join('\n');
 
+/**
+ * Everything 安装攻略脚本：外层自提权 + 日志回读；内层检查 Everything / es.exe，
+ * 缺失时下载官方安装包与 ES 压缩包并安装到 Everything 安装目录。
+ */
+const EVERYTHING_GUIDE_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+$log = Join-Path $env:TEMP 'workbench-everything-install.log'
+$inner = @'
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$log = Join-Path $env:TEMP 'workbench-everything-install.log'
+function Write-Step([string]$message) {
+  $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $message
+  Write-Host $line
+  Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+}
+function Find-Everything {
+  $candidates = @()
+  $candidates += Join-Path $env:ProgramFiles 'Everything\Everything.exe'
+  $x86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+  if ($x86) { $candidates += Join-Path $x86 'Everything\Everything.exe' }
+  if ($env:LOCALAPPDATA) { $candidates += Join-Path $env:LOCALAPPDATA 'Programs\Everything\Everything.exe' }
+  foreach ($path in $candidates) {
+    if (Test-Path -LiteralPath $path) { return $path }
+  }
+  $roots = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  foreach ($root in $roots) {
+    $item = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
+      Where-Object { $_.DisplayName -like 'Everything*' } | Select-Object -First 1
+    if ($item -and $item.DisplayIcon) {
+      $icon = ($item.DisplayIcon -split ',')[0].Trim('"')
+      if (Test-Path -LiteralPath $icon) { return $icon }
+    }
+  }
+  return $null
+}
+try {
+  if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+  Write-Step '检查 Everything 是否已安装...'
+  $everything = Find-Everything
+  if (-not $everything) {
+    Write-Step '未检测到 Everything，开始下载安装包...'
+    $installer = Join-Path $env:TEMP 'Everything-Setup.exe'
+    Invoke-WebRequest -Uri 'https://www.voidtools.com/Everything-1.4.1.1032.x64-Setup.exe' -OutFile $installer
+    Write-Step '静默安装 Everything（需要管理员权限）...'
+    $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Everything 安装程序退出码 $($p.ExitCode)" }
+    Start-Sleep -Seconds 2
+    $everything = Find-Everything
+    if (-not $everything) { throw '安装后仍未检测到 Everything.exe' }
+  }
+  Write-Step "Everything 已安装：$everything"
+  $installDir = Split-Path -Parent $everything
+  $es = Join-Path $installDir 'es.exe'
+  if (-not (Test-Path -LiteralPath $es)) {
+    $cmd = Get-Command es -ErrorAction SilentlyContinue
+    if ($cmd) { $es = $cmd.Source }
+  }
+  if (-not (Test-Path -LiteralPath $es)) {
+    Write-Step '未检测到 es.exe，开始下载 Everything 命令行接口...'
+    $zip = Join-Path $env:TEMP 'ES-x64.zip'
+    Invoke-WebRequest -Uri 'https://www.voidtools.com/ES-1.1.1.40.x64.zip' -OutFile $zip
+    Write-Step "解压 es.exe 到 $installDir ..."
+    Expand-Archive -LiteralPath $zip -DestinationPath $installDir -Force
+    $es = Join-Path $installDir 'es.exe'
+    if (-not (Test-Path -LiteralPath $es)) { throw '解压后仍未找到 es.exe' }
+  }
+  $version = & $es -version
+  if ($LASTEXITCODE -ne 0) { throw "es.exe 运行失败，退出码 $LASTEXITCODE" }
+  Write-Step "es.exe 已就绪：$es"
+  Write-Step "版本：$version"
+  Write-Step '请回到工作台：设置 → 查找与索引 → Everything 程序关联，填入上面的 es.exe 路径并点击「保存并检测」。'
+  exit 0
+} catch {
+  Write-Step ("失败：" + $_.Exception.Message)
+  exit 1
+}
+'@
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+  Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+  $tmp = Join-Path $env:TEMP 'workbench-everything-install.ps1'
+  Set-Content -LiteralPath $tmp -Value $inner -Encoding UTF8
+  try {
+    $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$tmp
+  } catch {
+    Write-Error "已取消管理员授权：$($_.Exception.Message)"
+    exit 1
+  }
+  if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+  exit $p.ExitCode
+}
+Invoke-Expression $inner`;
+
+const EVERYTHING_GUIDE_BODY = [
+  '# 安装 Everything 与命令行接口（Windows）',
+  '',
+  '工作台的「原生文件名搜索」使用 Everything 的命令行接口 `es.exe`。如果能力检测提示不可用，按下面步骤修复。',
+  '',
+  '脚本会自动完成：',
+  '1. 检查 Everything 是否已安装；未安装则下载并静默安装。',
+  '2. 检查 `es.exe` 是否存在；不存在则下载并解压到 Everything 安装目录。',
+  '3. 输出 `es.exe` 的最终路径与版本。',
+  '',
+  '**权限与注意事项**',
+  '- 安装到 `C:\\Program Files` 需要管理员权限，脚本会弹出 UAC 授权窗口，请选择「是」。',
+  '- 如果公司安全策略拦截下载或安装，请手动从 voidtools 官网下载安装包与 ES 压缩包。',
+  '- `es.exe` 依赖 Everything 正在运行（或 Everything 服务已启动），否则查询会失败。',
+  '- 安装完成后回到「设置 → 查找与索引」点击「重新检测」；如仍未识别，把上面输出的 `es.exe` 路径填入「Everything 程序关联」并保存。',
+  '',
+  '<!-- wb-exec id=win-everything condition=platform:win lang=shell -->',
+  '```powershell',
+  EVERYTHING_GUIDE_SCRIPT,
+  '```',
+  '',
+  '手动下载地址：',
+  '- Everything：https://www.voidtools.com/Everything-1.4.1.1032.x64-Setup.exe',
+  '- ES：https://www.voidtools.com/ES-1.1.1.40.x64.zip',
+].join('\n');
+
 const GUIDES: GuideDef[] = [
   {
     key: 'ocr.linux-tesseract',
@@ -87,11 +209,29 @@ const GUIDES: GuideDef[] = [
       '',
       '<!-- wb-exec id=win-ocr condition=platform:win lang=shell -->',
       '```powershell',
-      'Add-WindowsCapability -Online -Name Language.OCR~~~zh-CN~0.0.1.0',
+      '$ErrorActionPreference = \'Stop\'',
+      '$cap = \'Language.OCR~~~zh-CN~0.0.1.0\'',
+      '$log = Join-Path $env:TEMP \'workbench-ocr-install.log\'',
+      '$inner = "`$ErrorActionPreference=\'Stop\'; try { Add-WindowsCapability -Online -Name \'$cap\' | Out-String | Out-File -FilePath \'$log\' -Encoding utf8; exit 0 } catch { `$_ | Out-String | Out-File -FilePath \'$log\' -Encoding utf8; exit 1 }"',
+      'try {',
+      '  $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList \'-NoProfile\', \'-Command\', $inner',
+      '  if (Test-Path $log) { Get-Content $log }',
+      '  exit $p.ExitCode',
+      '} catch {',
+      '  Write-Error $_',
+      '  exit 1',
+      '}',
       '```',
       '',
-      '需要管理员权限与联网。安装完成后回到「设置 → 查找与索引」点击「重新检测」。',
+      '执行时会弹出 UAC 授权窗口，请选择「是」。已安装时会直接返回成功。安装完成后回到「设置 → 查找与索引」点击「重新检测」。',
     ),
+  },
+  {
+    key: 'native.everything',
+    platform: 'win',
+    title: '安装 Everything 与命令行接口（Windows）',
+    description: 'Windows 原生文件名搜索依赖 Everything 命令行 es.exe；未安装时按本攻略修复。',
+    body: EVERYTHING_GUIDE_BODY,
   },
   {
     key: 'ocr.mac-version',

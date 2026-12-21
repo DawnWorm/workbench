@@ -10,6 +10,7 @@ import path from 'node:path';
 import { DEFAULT_SEARCH_INDEX_CONFIG, type SearchSettings } from '@workbench/shared';
 import { extractOfficeFile } from '../src/search/extract/office.js';
 import { extractPdfFile } from '../src/search/extract/pdf.js';
+import { extractByKind } from '../src/search/extract/index.js';
 import { prescan } from '../src/search/index/manifest.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-search-extract-'));
@@ -181,6 +182,35 @@ const LIMIT = 10 * 1024 * 1024;
   assert.deepEqual(scan.candidates.map((c) => c.name).sort(), ['a.docx', 'b.pdf']);
   assert.equal(scan.byKind.office, 1);
   assert.equal(scan.byKind.pdf, 1);
+}
+
+// ============================================================
+// 7. 图片：OCR 开启进入待识别，关闭时跳过
+// ============================================================
+{
+  const image = write('photo.png', Buffer.from('not a real png'));
+  const withOcr = await extractByKind('image', image, { ...DEFAULT_SEARCH_INDEX_CONFIG, ocr: true });
+  assert.equal(withOcr.state, 'ocr_pending', 'OCR 开启时图片进入待识别');
+  const withoutOcr = await extractByKind('image', image, { ...DEFAULT_SEARCH_INDEX_CONFIG, ocr: false });
+  assert.equal(withoutOcr.state, 'skipped', 'OCR 关闭时图片跳过');
+}
+
+// ============================================================
+// 8. 预扫描在 OCR 开启时纳入图片类型
+// ============================================================
+{
+  const scope = path.join(root, 'image-scope');
+  fs.mkdirSync(scope, { recursive: true });
+  fs.writeFileSync(path.join(scope, 'd.png'), 'x');
+  const settings: SearchSettings = {
+    defaultDirs: [scope],
+    contentEnabled: true,
+    autoRefresh: false,
+    index: { ...DEFAULT_SEARCH_INDEX_CONFIG, typeGroups: ['image'], ocr: true, excludes: [] },
+  };
+  const scan = await prescan(settings);
+  assert.deepEqual(scan.candidates.map((c) => c.name), ['d.png']);
+  assert.equal(scan.byKind.image, 1);
 }
 
 console.log('search.extract.test.ts: OK');

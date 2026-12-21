@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { LocalFileHit, SearchTypeGroup } from '@workbench/shared';
 import { which } from '../services/runtime.detector.js';
+import { findEverythingCli } from './everything.js';
 import { groupOfFile } from './file-types.js';
 import { isWithin } from './paths.js';
 
@@ -83,11 +84,9 @@ export class NativeNameProvider {
       return this.engine;
     }
     if (this.platformName === 'win') {
-      // 手动关联优先；动态解析以支持运行期修改（which 自带 60s 缓存）
-      const manual = this.esPath?.()?.trim();
-      if (manual && fs.existsSync(manual)) return { kind: 'es', cmd: manual };
-      const cmd = await which('es');
-      return cmd ? { kind: 'es', cmd } : null;
+      // 手动关联优先，其次 PATH 与常见安装目录；动态解析以支持运行期修改
+      const cli = findEverythingCli(this.esPath?.());
+      return cli ? { kind: 'es', cmd: cli.path } : null;
     }
     if (this.platformName === 'linux') {
       for (const [kind, bin] of [
@@ -133,6 +132,25 @@ export class NativeNameProvider {
           if (p) paths.add(p);
         }
       }
+    } else if (engine.kind === 'es') {
+      // Everything CLI：按目录分别查询，-path 限定范围，显著减少结果集与耗时
+      const results = await Promise.all(
+        dirs.map((dir) =>
+          runCommand(
+            engine.cmd,
+            ['-n', String(opts.limit * 8), '-i', '-p', '-path', dir, terms.join(' ')],
+            opts.timeoutMs,
+            opts.signal,
+          ),
+        ),
+      );
+      for (const r of results) {
+        if (r.timedOut) timedOut = true;
+        for (const line of r.stdout.split('\n')) {
+          const p = line.trim();
+          if (p) paths.add(p);
+        }
+      }
     } else {
       const first = terms[0];
       const args =
@@ -140,10 +158,7 @@ export class NativeNameProvider {
           ? ['-i', '-l', String(opts.limit * 8), first]
           : engine.kind === 'tracker3'
             ? ['search', `--limit=${opts.limit * 8}`, first]
-            : engine.kind === 'es'
-              // Everything CLI：空格 = AND，-p 匹配完整路径，-i 忽略大小写
-              ? ['-n', String(opts.limit * 8), '-i', '-p', terms.join(' ')]
-              : ['-n', String(opts.limit * 8), first];
+            : ['-n', String(opts.limit * 8), first];
       const r = await runCommand(engine.cmd, args, opts.timeoutMs, opts.signal);
       timedOut = r.timedOut;
       for (const line of r.stdout.split('\n')) {

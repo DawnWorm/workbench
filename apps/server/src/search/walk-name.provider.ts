@@ -68,12 +68,17 @@ export class WalkNameProvider {
     if (!item || Date.now() - item.at > this.ttlMs) {
       const scanned = await this.scan(dirs, opts);
       item = { at: Date.now(), entries: scanned.entries, truncated: scanned.truncated };
-      // 简单 LRU 上限：超出时丢弃最早写入的目录组合
-      if (this.cache.size >= CACHE_MAX && !this.cache.has(key)) {
-        const oldest = this.cache.keys().next().value;
-        if (oldest !== undefined) this.cache.delete(oldest);
+      if (!scanned.truncated) {
+        // 简单 LRU 上限：超出时丢弃最早写入的目录组合
+        if (this.cache.size >= CACHE_MAX && !this.cache.has(key)) {
+          const oldest = this.cache.keys().next().value;
+          if (oldest !== undefined) this.cache.delete(oldest);
+        }
+        this.cache.set(key, item);
+      } else {
+        // 截断结果不完整，不能缓存，否则会在 TTL 内持续漏掉未扫到的文件
+        this.cache.delete(key);
       }
-      this.cache.set(key, item);
     }
     const lowered = terms.map((t) => t.trim().toLowerCase()).filter(Boolean);
     const hits: LocalFileHit[] = [];
@@ -111,7 +116,7 @@ export class WalkNameProvider {
     const deadline = Date.now() + opts.timeoutMs;
     let stopped = false;
     let truncated = false;
-    const MAX_ENTRIES = 50_000;
+    const MAX_ENTRIES = 200_000;
 
     const worker = async () => {
       for (;;) {

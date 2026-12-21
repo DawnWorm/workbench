@@ -122,6 +122,7 @@ export async function prescan(
 
         const kind = groupOfFile(entry.name);
         if (!kind || !typeGroups.has(kind)) continue;
+        // image 只有在 OCR 开启时才允许出现在 typeGroups 中（设置校验保证），此处无需额外判断
         if (!isExtractable(kind)) continue;
 
         let stat: Stats;

@@ -5,8 +5,8 @@ import { extractPdfFile } from './pdf.js';
 
 export type { ExtractResult };
 
-/** 当前已接入的抽取器类型（S11 扩展 image+OCR） */
-const EXTRACTABLE: ReadonlySet<SearchTypeGroup> = new Set<SearchTypeGroup>(['text', 'code', 'pdf', 'office']);
+/** 当前已接入的抽取器类型（图片走 OCR 队列，不直接抽取文本） */
+const EXTRACTABLE: ReadonlySet<SearchTypeGroup> = new Set<SearchTypeGroup>(['text', 'code', 'pdf', 'office', 'image']);
 
 export function isExtractable(kind: SearchTypeGroup): boolean {
   return EXTRACTABLE.has(kind);
@@ -20,6 +20,12 @@ export async function extractByKind(
 ): Promise<ExtractResult> {
   if (!isExtractable(kind)) {
     return { text: '', state: 'skipped', error: '该类型暂未启用内容抽取' };
+  }
+  if (kind === 'image') {
+    // 图片没有文本层：OCR 开启时进入待识别队列，关闭时仅按文件名检索
+    return limits.ocr
+      ? { text: '', state: 'ocr_pending' }
+      : { text: '', state: 'skipped', error: '未开启 OCR' };
   }
   if (kind === 'pdf') {
     const result = await extractPdfFile(file, limits.maxDocBytes);

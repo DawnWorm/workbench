@@ -1,0 +1,67 @@
+# 项目画像（技术设计分身代拟：用户明示由本分身代做上游）
+# 依据工作区真实目录与 package.json 派生；后续如需完整画像建议回需求数字分身补齐。
+schema_version: "2.1"
+
+sdd:
+  design-mode: direct
+
+project:
+  name: "workbeach"
+  display_name: "工作台"
+  description: "本地工作台：模块 / 工具 / 智能体的管理与脚本执行（pnpm monorepo）"
+
+repositories:
+  - name: "server"
+    path: "apps/server"
+    type: "backend"
+    language: "typescript"
+    framework: "Node.js + Fastify + SQLite"
+    display_name: "工作台服务端"
+    role: "业务服务、脚本执行引擎、持久化与搜索"
+
+  - name: "web"
+    path: "apps/web"
+    type: "frontend-pc"
+    language: "typescript"
+    framework: "React 18 + Vite + TypeScript"
+    display_name: "工作台前端"
+
+  - name: "shared"
+    path: "packages/shared"
+    type: "components"
+    language: "typescript"
+    framework: "TypeScript 共享类型库"
+    display_name: "前后端共享类型"
+    role: "前后端共享领域模型与类型定义（构建期依赖）"
+
+architecture:
+  backend_layers:
+    - name: "服务端-持久化层"
+      alias: "store"
+      kind: "db"
+    - name: "服务端-业务服务层"
+      alias: "services"
+      kind: "service"
+    - name: "服务端-执行引擎层"
+      alias: "engine"
+      kind: "task"
+    - name: "服务端-对外接口层"
+      alias: "routes"
+      kind: "gateway"
+
+tools:
+  gitnexus:
+    # MCP 已接入，但本仓库尚未被 GitNexus 索引；设计证据以源码直读为准
+    available: false
+  mcp_clients:
+    copilot: false
+    cursor: false
+    qoder: false
+    claude: false
+    opencode: false
+    trae: true
+
+frontend:
+  pc:
+    framework: "React 18 + Vite + TypeScript"
+    source_root: "apps/web/src/"

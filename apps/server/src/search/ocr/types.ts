@@ -14,7 +14,7 @@ export interface OcrOptions {
 }
 
 export interface OcrEngine {
-  readonly name: 'vision' | 'tesseract' | 'none';
+  readonly name: 'vision' | 'tesseract' | 'windows' | 'none';
   readonly available: boolean;
   /** 不可用原因（available=false 时展示） */
   readonly reason?: string;

@@ -1,9 +1,9 @@
 import os from 'node:os';
-import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { SearchCapabilityCheck, SearchCapabilities } from '@workbench/shared';
 import { which } from '../services/runtime.detector.js';
+import { findEverythingCli, type EverythingCli } from './everything.js';
 import type { GuideNoteService } from './guide-notes.service.js';
 import type { OcrEngine } from './ocr/types.js';
 
@@ -14,7 +14,7 @@ type PlatformName = 'mac' | 'win' | 'linux';
 
 /**
  * 平台能力检测（§10.5）：PDF 抽取 / 原生文件名 / OCR 环境前提。
- * 结果缓存 30s；OCR 引擎本版本未接入，`ocr.available` 恒为 false，但会返回各前提检查项与攻略 id。
+ * 结果缓存 30s；OCR 与原生文件名能力均按本机真实环境检测，并返回前提检查项与攻略 id。
  */
 export class CapabilitiesService {
   private cached: { value: SearchCapabilities; at: number } | null = null;
@@ -26,6 +26,8 @@ export class CapabilitiesService {
       ocrEngine?: OcrEngine;
       /** 手动关联的 Everything 路径（Windows） */
       esPath?: () => string | undefined;
+      /** 测试用：覆盖 es.exe 探测结果 */
+      findCli?: () => EverythingCli | undefined;
     },
   ) {}
 
@@ -43,7 +45,7 @@ export class CapabilitiesService {
     return {
       platform,
       pdf: await this.detectPdf(),
-      nativeName: this.detectNativeName(platform),
+      nativeName: this.detectNativeName(platform, guides),
       ocr: {
         available: Boolean(this.deps.ocrEngine?.available),
         reason: this.deps.ocrEngine?.available
@@ -64,20 +66,29 @@ export class CapabilitiesService {
     }
   }
 
-  private detectNativeName(platform: PlatformName): { available: boolean; backend?: string } {
+  private detectNativeName(
+    platform: PlatformName,
+    guides: Record<string, string>,
+  ): { available: boolean; backend?: string; reason?: string; guideNoteId?: string } {
     if (platform === 'mac') {
-      return which('mdfind') ? { available: true, backend: 'mdfind' } : { available: false };
+      return which('mdfind')
+        ? { available: true, backend: 'mdfind' }
+        : { available: false, reason: '未检测到 mdfind' };
     }
     if (platform === 'linux') {
       for (const backend of ['plocate', 'tracker3', 'recollq']) {
         if (which(backend)) return { available: true, backend };
       }
-      return { available: false };
+      return { available: false, reason: '未检测到 plocate / tracker3 / recollq' };
     }
     if (platform === 'win') {
-      const manual = this.deps.esPath?.()?.trim();
-      if (manual && fs.existsSync(manual)) return { available: true, backend: 'everything (manual)' };
-      return which('es') ? { available: true, backend: 'everything' } : { available: false };
+      const cli = this.deps.findCli ? this.deps.findCli() : findEverythingCli(this.deps.esPath?.());
+      if (cli) return { available: true, backend: cli.manual ? 'everything (manual)' : 'everything' };
+      return {
+        available: false,
+        reason: '未检测到 Everything CLI（es.exe）',
+        guideNoteId: guides['native.everything'],
+      };
     }
     return { available: false };
   }
@@ -140,11 +151,13 @@ export class CapabilitiesService {
       ];
     }
 
+    const engine = this.deps.ocrEngine;
+    const ok = Boolean(engine?.available);
     return [
       {
         key: 'win-ocr-lang',
-        ok: false,
-        detail: '请在系统设置中确认已安装中文 OCR 语言包',
+        ok,
+        detail: ok ? '已安装中文 OCR 语言包' : engine?.reason ?? '未检测到中文 OCR 语言包',
         guideNoteId: guides['ocr.win-zh'],
       },
     ];

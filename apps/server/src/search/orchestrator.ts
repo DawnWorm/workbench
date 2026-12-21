@@ -49,10 +49,11 @@ export class SearchOrchestrator {
       .search(ctx.terms.map((t) => ({ text: t.text, allowPinyin: !t.phrase })))
       .catch(() => [] as AppHit[]);
     const nativePromise = this.deps.native
-      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 60, timeoutMs: 400, signal: ctx.signal })
+      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 60, timeoutMs: 1000, signal: ctx.signal })
       .catch(() => ({ hits: [] as LocalFileHit[], timedOut: true }));
     const walkPromise = this.deps.walk
-      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 200, timeoutMs: 800, signal: ctx.signal })
+      // 范围较大时遍历需要更长时间；首次扫描完成后结果会进入短时缓存
+      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 200, timeoutMs: 30_000, signal: ctx.signal })
       .catch(() => ({ hits: [] as LocalFileHit[], truncated: true, timedOut: false }));
 
     const contentEnabled = ctx.mode === 'name+content' && Boolean(this.deps.content);
