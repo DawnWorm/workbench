@@ -15,6 +15,90 @@ const execP = promisify(exec);
  */
 const PS_UTF8 = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8';
 
+/**
+ * Windows 现代文件夹选择器：IFileOpenDialog + FOS_PICKFOLDERS。
+ * 替代老式 FolderBrowserDialog（图一），外观与 OpenFileDialog 一致（图二）。
+ */
+const MODERN_FOLDER_PICKER = String.raw`try {
+  Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ModernFolderPicker
+{
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileDialog
+    {
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+        void AddPlace(IShellItem psi, int fdap);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class FileOpenDialogRCW
+    {
+    }
+
+    public static string Pick(string title)
+    {
+        const uint FOS_PICKFOLDERS = 0x00000020;
+        const uint FOS_FORCEFILESYSTEM = 0x00000040;
+        const uint FOS_PATHMUSTEXIST = 0x00000800;
+        const uint SIGDN_FILESYSPATH = 0x80058000;
+        var dialog = (IFileDialog)new FileOpenDialogRCW();
+        dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        dialog.SetTitle(title);
+        if (dialog.Show(IntPtr.Zero) != 0) return null;
+        IShellItem item;
+        dialog.GetResult(out item);
+        IntPtr pszPath;
+        item.GetDisplayName(SIGDN_FILESYSPATH, out pszPath);
+        string path = Marshal.PtrToStringUni(pszPath);
+        Marshal.FreeCoTaskMem(pszPath);
+        return path;
+    }
+}
+'@
+  $p = [ModernFolderPicker]::Pick('选择文件夹')
+  if ($p) { Write-Output $p }
+} catch {
+  Add-Type -AssemblyName System.Windows.Forms
+  $d = New-Object System.Windows.Forms.FolderBrowserDialog
+  $d.Description = '选择文件夹'
+  if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }
+}`;
+
 /** Windows 平台适配 */
 export class WinAdapter implements PlatformAdapter {
   readonly name = 'win' as const;
@@ -78,7 +162,7 @@ export class WinAdapter implements PlatformAdapter {
   async pickPath(kind: 'file' | 'folder'): Promise<{ canceled: boolean; paths: string[] }> {
     const script =
       kind === 'folder'
-        ? `${PS_UTF8}; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择文件夹'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }`
+        ? `${PS_UTF8}; ${MODERN_FOLDER_PICKER}`
         : `${PS_UTF8}; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '选择文件'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }`;
     try {
       const { stdout } = await execFileP(

@@ -22,6 +22,8 @@ build/
 .trae/
 .workbuddy/
 .claude/
+.ai-sdd/
+.agents/
 .screenshots/
 .cache/
 .vite/

@@ -203,9 +203,16 @@ export interface SearchCapabilityCheck {
 export interface SearchCapabilities {
   platform: 'mac' | 'win' | 'linux';
   pdf: { available: boolean; reason?: string };
-  nativeName: { available: boolean; backend?: string };
+  nativeName: {
+    available: boolean;
+    backend?: string;
+    /** 不可用原因（available=false 时展示） */
+    reason?: string;
+    /** 缺失时的内置攻略笔记 id（点击跳转） */
+    guideNoteId?: string;
+  };
   ocr: {
-    /** OCR 引擎是否可用（当前版本未接入，恒为 false） */
+    /** OCR 引擎是否可用 */
     available: boolean;
     reason?: string;
     checks: SearchCapabilityCheck[];

@@ -379,6 +379,12 @@ export function SearchSettingsTab() {
                     ? capabilities.nativeName.backend ?? t('settings.search.available')
                     : t('settings.search.unavailable')}
                 </strong>
+                {!capabilities.nativeName.available && capabilities.nativeName.reason && (
+                  <span className="field-hint">{capabilities.nativeName.reason}</span>
+                )}
+                {!capabilities.nativeName.available && capabilities.nativeName.guideNoteId && (
+                  <a href={`/notes?focus=${capabilities.nativeName.guideNoteId}`}>{t('settings.search.viewGuide')}</a>
+                )}
               </div>
               <div className={`search-capability-card ${capabilities.ocr.available ? 'ok' : 'warn'}`}>
                 <div className="search-capability-card-head">
@@ -430,6 +436,9 @@ export function SearchSettingsTab() {
                   ? capabilities.nativeName.backend ?? t('settings.search.available')
                   : t('settings.search.unavailable')}
               </span>
+              {!capabilities.nativeName.available && capabilities.nativeName.guideNoteId && (
+                <a href={`/notes?focus=${capabilities.nativeName.guideNoteId}`}>{t('settings.search.viewGuide')}</a>
+              )}
             </div>
           </div>
         )}

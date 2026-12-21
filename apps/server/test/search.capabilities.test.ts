@@ -20,7 +20,7 @@ const expectedKeys =
   platform === 'mac'
     ? ['ocr.mac-version']
     : platform === 'win'
-      ? ['ocr.win-zh']
+      ? ['native.everything', 'ocr.win-zh']
       : ['ocr.linux-pdftoppm', 'ocr.linux-tesseract'];
 
 // ============================================================
@@ -105,7 +105,41 @@ const expectedKeys =
 }
 
 // ============================================================
-// 3. Windows：Everything CLI 手动关联优先
+// 2b. Windows：OCR 检查项反映真实引擎状态
+// ============================================================
+if (platform === 'win') {
+  const ids = guides.guideNoteIds();
+  const available = new CapabilitiesService({
+    platform: 'win',
+    guides,
+    ocrEngine: { name: 'windows', available: true, recognize: async () => [] },
+  });
+  const infoAvailable = await available.get(true);
+  const okCheck = infoAvailable.ocr.checks.find((c) => c.key === 'win-ocr-lang');
+  assert.ok(okCheck, '存在 Windows OCR 检查项');
+  assert.equal(okCheck?.ok, true, '引擎可用时检查项通过');
+  assert.equal(okCheck?.detail, '已安装中文 OCR 语言包');
+  assert.equal(okCheck?.guideNoteId, ids['ocr.win-zh'], '仍关联 Windows 安装攻略');
+
+  const missing = new CapabilitiesService({
+    platform: 'win',
+    guides,
+    ocrEngine: {
+      name: 'windows',
+      available: false,
+      reason: '未检测到中文 OCR 语言包',
+      recognize: async () => [],
+    },
+  });
+  const infoMissing = await missing.get(true);
+  const missingCheck = infoMissing.ocr.checks.find((c) => c.key === 'win-ocr-lang');
+  assert.ok(missingCheck);
+  assert.equal(missingCheck?.ok, false, '引擎不可用时检查项不通过');
+  assert.equal(missingCheck?.detail, '未检测到中文 OCR 语言包');
+}
+
+// ============================================================
+// 3. Windows：Everything 手动关联 / 常见目录自动探测 / 不可用攻略
 // ============================================================
 {
   const es = path.join(dataDir, 'es.exe');
@@ -120,6 +154,23 @@ const expectedKeys =
   const cleared = new CapabilitiesService({ platform: 'win', guides, esPath: () => undefined });
   const info2 = await cleared.get(true);
   assert.notEqual(info2.nativeName.backend, 'everything (manual)', '清除后不再使用手动关联');
+  if (fs.existsSync('C:\\Program Files\\Everything\\es.exe')) {
+    assert.equal(info2.nativeName.available, true, '常见目录自动探测到 es.exe');
+    assert.equal(info2.nativeName.backend, 'everything');
+  }
+
+  // 完全不可用：返回原因与 Everything 攻略 id
+  const ids = guides.guideNoteIds();
+  const missing = new CapabilitiesService({
+    platform: 'win',
+    guides,
+    esPath: () => undefined,
+    findCli: () => undefined,
+  });
+  const info3 = await missing.get(true);
+  assert.equal(info3.nativeName.available, false, '完全不可用时原生文件名不可用');
+  assert.ok(info3.nativeName.reason && info3.nativeName.reason.length > 0, '给出不可用原因');
+  assert.equal(info3.nativeName.guideNoteId, ids['native.everything'], '关联 Everything 安装攻略');
 }
 
 console.log('search.capabilities.test.ts: OK');

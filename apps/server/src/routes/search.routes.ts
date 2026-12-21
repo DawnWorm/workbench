@@ -208,7 +208,8 @@ export function registerSearchRoutes(
     const contentEnabled = requestedContent && available;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    // 遍历兜底允许较长时间完成（大范围目录首次扫描）；与 orchestrator 的 30s 预算匹配
+    const timer = setTimeout(() => controller.abort(), 35_000);
     try {
       const result = await deps.orchestrator.search({
         terms,
