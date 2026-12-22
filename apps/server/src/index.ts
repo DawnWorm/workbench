@@ -55,6 +55,8 @@ import { SkillSyncService } from './services/skill-sync.service.js';
 import { registerBackupRoutes } from './routes/backup.routes.js';
 import { BackupService } from './services/backup.service.js';
 import { registerSearchRoutes } from './routes/search.routes.js';
+import { registerRagRoutes } from './routes/rag.routes.js';
+import { RagService } from './search/rag/rag.service.js';
 import { WorkbenchSearchService } from './search/workbench.service.js';
 import { AppProvider } from './search/app.provider.js';
 import { NativeNameProvider } from './search/native-name.provider.js';
@@ -162,7 +164,12 @@ async function main(): Promise<void> {
   const walkNameProvider = new WalkNameProvider();
   const searchLogger = new SearchLogger(path.join(config.dataDir, 'logs', 'search'));
   // 查找：内容索引生命周期（S6）；状态经 /ws 推送
-  const searchIndex = new IndexManager({ dataDir: config.dataDir, settings: settingsService, ocr: ocrEngine });
+  const searchIndex = new IndexManager({
+    dataDir: config.dataDir,
+    settings: settingsService,
+    ocr: ocrEngine,
+    ocrConcurrency: config.ocrConcurrency,
+  });
   searchIndex.init();
   // 增量更新：启动 30s 后首轮，此后每 10 分钟（仅就绪时执行）
   searchIndex.startAutoRefresh();
@@ -177,6 +184,13 @@ async function main(): Promise<void> {
     native: nativeNameProvider,
     walk: walkNameProvider,
     content: searchContent,
+  });
+  // RAG：只读分块检索（自建管线，不复用 ContentProvider / Orchestrator；索引未就绪返回降级，不阻断启动）
+  const ragService = new RagService({
+    dbPath: searchIndex.dbPath,
+    settings: settingsService,
+    indexStatus: () => searchIndex.getStatus(),
+    notes: noteService,
   });
 
   // 流水线：步骤类型注册表 + 等待退出执行器 + 服务 + 异步编排（复用同一 toolGate）
@@ -246,7 +260,14 @@ async function main(): Promise<void> {
   const agentOptions = new AgentOptionsService(agentDetector);
   const agentSessions = new SessionManager();
   const agentHistory = new AgentSessionHistoryService(store, config.dataDir);
-  const agentService = new AgentService(store, agentDetector, agentOptions, agentSessions, agentHistory);
+  const agentService = new AgentService(
+    store,
+    agentDetector,
+    agentOptions,
+    agentSessions,
+    agentHistory,
+    config.agentTurnTimeoutMs,
+  );
 
   // 全局错误处理：统一 JSON 错误结构，不泄露堆栈
   app.setErrorHandler((error, req, reply) => {
@@ -317,6 +338,7 @@ async function main(): Promise<void> {
     capabilities: searchCapabilities,
     open: openService,
   });
+  registerRagRoutes(app, { rag: ragService, settings: settingsService });
   registerAgentRoutes(app, agentService, agentHistory, store);
 
   // WebSocket：状态推送

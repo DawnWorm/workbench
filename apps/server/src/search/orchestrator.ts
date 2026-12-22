@@ -9,6 +9,8 @@ export interface LocalSearchContext {
   dirs: string[];
   types: SearchTypeGroup[];
   mode: 'name' | 'name+content';
+  /** 只出快结果：跳过遍历兜底（前端两段式渲染的第一段） */
+  fast?: boolean;
   signal: AbortSignal;
 }
 
@@ -48,13 +50,27 @@ export class SearchOrchestrator {
     const appsPromise = this.deps.apps
       .search(ctx.terms.map((t) => ({ text: t.text, allowPinyin: !t.phrase })))
       .catch(() => [] as AppHit[]);
+    // 原生文件名索引可用（Windows: es.exe / macOS: mdfind …）时不再跑全盘遍历兜底：
+    // 遍历是 30 秒级的兜底路径，若与原生索引并行 await，整体延迟会被拉到几十秒。
+    const nativeReady = await this.deps.native
+      .available()
+      .then((r) => r.ok)
+      .catch(() => false);
     const nativePromise = this.deps.native
-      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 60, timeoutMs: 1000, signal: ctx.signal })
+      .search(ctx.dirs, rawTerms, {
+        types: ctx.types,
+        limit: 60,
+        // es.exe 冷启动 + 大目录查询留出余量；它已是唯一文件名来源
+        timeoutMs: nativeReady ? 2500 : 1000,
+        signal: ctx.signal,
+      })
       .catch(() => ({ hits: [] as LocalFileHit[], timedOut: true }));
-    const walkPromise = this.deps.walk
-      // 范围较大时遍历需要更长时间；首次扫描完成后结果会进入短时缓存
-      .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 200, timeoutMs: 30_000, signal: ctx.signal })
-      .catch(() => ({ hits: [] as LocalFileHit[], truncated: true, timedOut: false }));
+    const walkPromise = nativeReady || ctx.fast
+      ? Promise.resolve({ hits: [] as LocalFileHit[], truncated: false, timedOut: false })
+      : this.deps.walk
+          // 范围较大时遍历需要更长时间；首次扫描完成后结果会进入短时缓存
+          .search(ctx.dirs, rawTerms, { types: ctx.types, limit: 200, timeoutMs: 30_000, signal: ctx.signal })
+          .catch(() => ({ hits: [] as LocalFileHit[], truncated: true, timedOut: false }));
 
     const contentEnabled = ctx.mode === 'name+content' && Boolean(this.deps.content);
     const contentPromise = contentEnabled

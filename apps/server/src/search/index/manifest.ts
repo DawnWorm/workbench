@@ -61,9 +61,13 @@ function isExcluded(name: string, relPath: string, matchers: ExcludeMatcher[]): 
   });
 }
 
+/** 预扫描并发度：SSD 上多路并行遍历可显著缩短大目录（十万级文件）耗时 */
+const SCAN_CONCURRENCY = 16;
+
 /**
  * 预扫描（§9.2）：按清单遍历目录，返回候选文件与体积预估。
  * S6 只纳入可抽取的文本 / 代码类型；PDF / Office / 图片随 S9/S11 扩展抽取器后自动纳入。
+ * 遍历按「目录任务队列 + 固定并发 worker」执行（此前是单线程顺序 readdir + stat，十万级文件非常慢）。
  */
 export async function prescan(
   search: SearchSettings,
@@ -87,64 +91,97 @@ export async function prescan(
     totalBytes += candidate.size;
   };
 
-  for (const root of defaultDirs) {
-    if (options.signal?.aborted) break;
-    const queue: string[] = [root];
-    while (queue.length > 0) {
-      if (options.signal?.aborted) break;
+  const queue: Array<{ dir: string; root: string }> = defaultDirs.map((root) => ({ dir: root, root }));
+  let active = 0;
+  let stopped = false;
+  const sleepers = new Set<() => void>();
+  const wakeAll = (): void => {
+    for (const resolve of sleepers) resolve();
+    sleepers.clear();
+  };
+
+  const scanDir = async (dir: string, root: string): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const subdirs: string[] = [];
+    for (const entry of entries) {
+      if (stopped || options.signal?.aborted) return;
       if (candidates.length >= index.maxFiles) {
         truncated = true;
-        break;
+        stopped = true;
+        return;
       }
-      const dir = queue.shift() as string;
-      let entries: Dirent[];
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (isExcluded(entry.name, rel, matchers)) continue;
+        subdirs.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (isExcluded(entry.name, rel, matchers)) continue;
+
+      const kind = groupOfFile(entry.name);
+      if (!kind || !typeGroups.has(kind)) continue;
+      // image 只有在 OCR 开启时才允许出现在 typeGroups 中（设置校验保证），此处无需额外判断
+      if (!isExtractable(kind)) continue;
+
+      let stat: Stats;
       try {
-        entries = await fs.readdir(dir, { withFileTypes: true });
+        stat = await fs.stat(full);
       } catch {
         continue;
       }
-      for (const entry of entries) {
-        if (options.signal?.aborted) break;
-        if (candidates.length >= index.maxFiles) {
-          truncated = true;
-          break;
-        }
-        const full = path.join(dir, entry.name);
-        const rel = path.relative(root, full);
-        if (entry.isSymbolicLink()) continue;
-        if (entry.isDirectory()) {
-          if (isExcluded(entry.name, rel, matchers)) continue;
-          queue.push(full);
-          continue;
-        }
-        if (!entry.isFile()) continue;
-        if (isExcluded(entry.name, rel, matchers)) continue;
+      const maxBytes = kind === 'text' || kind === 'code' ? index.maxTextBytes : index.maxDocBytes;
+      if (stat.size > maxBytes) continue;
 
-        const kind = groupOfFile(entry.name);
-        if (!kind || !typeGroups.has(kind)) continue;
-        // image 只有在 OCR 开启时才允许出现在 typeGroups 中（设置校验保证），此处无需额外判断
-        if (!isExtractable(kind)) continue;
+      push({
+        path: full,
+        name: entry.name,
+        ext: extOf(entry.name),
+        kind,
+        size: stat.size,
+        mtime: Math.round(stat.mtimeMs),
+      });
+    }
+    if (subdirs.length > 0) {
+      for (const sub of subdirs) queue.push({ dir: sub, root });
+      wakeAll();
+    }
+  };
 
-        let stat: Stats;
-        try {
-          stat = await fs.stat(full);
-        } catch {
-          continue;
-        }
-        const maxBytes = kind === 'text' || kind === 'code' ? index.maxTextBytes : index.maxDocBytes;
-        if (stat.size > maxBytes) continue;
-
-        push({
-          path: full,
-          name: entry.name,
-          ext: extOf(entry.name),
-          kind,
-          size: stat.size,
-          mtime: Math.round(stat.mtimeMs),
-        });
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (stopped || options.signal?.aborted) return;
+      if (candidates.length >= index.maxFiles) {
+        truncated = true;
+        stopped = true;
+        wakeAll();
+        return;
+      }
+      const task = queue.shift();
+      if (!task) {
+        // 队列空但仍有任务在跑：等它们可能压入子目录；全部结束则退出
+        if (active === 0) return;
+        await new Promise<void>((resolve) => sleepers.add(resolve));
+        continue;
+      }
+      active += 1;
+      try {
+        await scanDir(task.dir, task.root);
+      } finally {
+        active -= 1;
+        wakeAll();
       }
     }
-  }
+  };
+
+  await Promise.all(Array.from({ length: Math.max(1, SCAN_CONCURRENCY) }, () => worker()));
 
   candidates.sort((a, b) => a.path.localeCompare(b.path));
   const metadataBytes = candidates.length * 250;

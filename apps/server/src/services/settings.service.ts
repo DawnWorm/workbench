@@ -130,5 +130,12 @@ export class SettingsService {
         throw new ValidationError('默认工作目录无效');
       }
     }
+    // 单轮最长时长：0 / 未传 = 使用服务端默认；否则必须是 1–240 的整数
+    const turnTimeoutMin = agent.turnTimeoutMin;
+    if (turnTimeoutMin !== undefined && turnTimeoutMin !== 0) {
+      if (!Number.isInteger(turnTimeoutMin) || turnTimeoutMin < 1 || turnTimeoutMin > 240) {
+        throw new ValidationError('单轮最长时长需为 1–240 的整数（0 表示默认）');
+      }
+    }
   }
 }

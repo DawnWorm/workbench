@@ -65,19 +65,25 @@ export async function buildIndex(input: BuildInput): Promise<BuildResult> {
 
   // 指纹不一致的残留临时库直接重建
   let resume = false;
+  let existing: string | undefined;
   try {
     const probe = openIndexDatabase(buildPath);
-    const existing = getMeta(probe, META_KEYS.manifestFingerprint);
-    probe.close();
-    if (existing && existing !== fingerprint) {
-      await fs.unlink(buildPath).catch(() => {});
-      await fs.unlink(`${buildPath}-wal`).catch(() => {});
-      await fs.unlink(`${buildPath}-shm`).catch(() => {});
-    } else if (existing === fingerprint) {
-      resume = true;
+    try {
+      existing = getMeta(probe, META_KEYS.manifestFingerprint);
+    } finally {
+      // 未初始化的临时库没有 meta 表，getMeta 会抛错；必须保证连接关闭，
+      // 否则 Windows 上残留句柄会让后续原子替换 rename 报 EBUSY。
+      probe.close();
     }
   } catch {
-    /* 临时库不存在：全新建立 */
+    /* 临时库不存在或尚未初始化：全新建立 */
+  }
+  if (existing && existing !== fingerprint) {
+    await fs.unlink(buildPath).catch(() => {});
+    await fs.unlink(`${buildPath}-wal`).catch(() => {});
+    await fs.unlink(`${buildPath}-shm`).catch(() => {});
+  } else if (existing === fingerprint) {
+    resume = true;
   }
 
   const db = openIndexDatabase(buildPath);
@@ -149,7 +155,7 @@ export async function buildIndex(input: BuildInput): Promise<BuildResult> {
   const total = remaining.length;
   let batch: PendingWrite[] = [];
   let cursor = 0;
-  const concurrency = Math.max(1, Math.min(input.concurrency ?? 4, 8));
+  const concurrency = Math.max(1, Math.min(input.concurrency ?? 8, 16));
 
   const flushBatch = (): void => {
     if (batch.length === 0) return;

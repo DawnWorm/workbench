@@ -92,9 +92,21 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   await throwsAsync(() => resolveAllowedPath(path.join(inside, 'missing.md'), [inside]), '不存在的文件');
 
   // 符号链接指向范围外：realpath 后越界，必须拒绝
+  // Windows 未开启开发者模式时普通用户无法创建 symlink（EPERM），此时跳过该子用例
   const link = path.join(inside, 'escape.md');
-  fs.symlinkSync(outsideFile, link);
-  await throwsAsync(() => resolveAllowedPath(link, [inside]), '符号链接逃逸');
+  try {
+    fs.symlinkSync(outsideFile, link);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS') {
+      console.log(`search.local.test.ts: SKIP 符号链接逃逸用例（${code}）`);
+    } else {
+      throw err;
+    }
+  }
+  if (fs.existsSync(link)) {
+    await throwsAsync(() => resolveAllowedPath(link, [inside]), '符号链接逃逸');
+  }
 }
 
 // ============================================================
@@ -124,8 +136,14 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   const old = scoreFileHit(fileHit({ path: '/scope/a.md', name: 'a.md', mtime: now - 30 * 24 * 3600 * 1000 }), ['a'], [dir]);
   assert.ok(fresh > old, '近期修改应加分');
 
-  const shallow = scoreFileHit(fileHit({ path: '/scope/a.md', name: 'a.md' }), ['a'], [dir]);
-  const deep = scoreFileHit(fileHit({ path: '/scope/x/y/z/a.md', name: 'a.md' }), ['a'], [dir]);
+  // 深度惩罚依赖平台路径分隔符：这里用本机原生路径，避免 POSIX 字符串在 Windows 下不触发分层
+  const nativeRoot = path.join(path.sep === '\\' ? 'C:\\' : '/', 'scope');
+  const shallow = scoreFileHit(fileHit({ path: path.join(nativeRoot, 'a.md'), name: 'a.md' }), ['a'], [nativeRoot]);
+  const deep = scoreFileHit(
+    fileHit({ path: path.join(nativeRoot, 'x', 'y', 'z', 'a.md'), name: 'a.md' }),
+    ['a'],
+    [nativeRoot],
+  );
   assert.ok(shallow > deep, '深层文件应被扣分');
 
   // 同路径合并：分数取 max + 30，matchedBy 提升
@@ -176,6 +194,7 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   } as unknown as import('../src/search/app.provider.js').AppProvider;
 
   const nativeFake = {
+    available: async () => ({ ok: false }),
     search: async () => ({
       hits: [
         fileHit({ path: '/scope/editor.app', name: 'editor.app' }),
@@ -217,6 +236,30 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   assert.equal(nameOnly.name.timedOut, false);
   assert.deepEqual(nameOnly.apps.map((a) => a.appId), ['app-1']);
 
+  // 原生索引可用时：不再等待全盘遍历兜底（否则 30s 级延迟会拖慢整体响应）
+  const nativeReadyOrch = new SearchOrchestrator({
+    apps: appsFake,
+    native: {
+      available: async () => ({ ok: true }),
+      search: async () => ({ hits: [fileHit({ path: '/scope/notes.md', name: 'notes.md' })], timedOut: false }),
+    } as unknown as NativeNameProvider,
+    walk: {
+      search: async () => {
+        throw new Error('原生索引可用时不应调用遍历兜底');
+      },
+    } as unknown as WalkNameProvider,
+    content: undefined,
+  });
+  const nativeReady = await nativeReadyOrch.search({
+    terms: [{ text: 'notes', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text'],
+    mode: 'name',
+    signal,
+  });
+  assert.deepEqual(nativeReady.files.map((f) => f.path), ['/scope/notes.md']);
+  assert.equal(nativeReady.name.truncated, false, '未走遍历时不产生截断标记');
+
   // name+content：同路径合并为一条并带片段
   const withContent = await orch.search({
     terms: [{ text: 'notes', phrase: false }],
@@ -233,7 +276,10 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   // 单源抛错不影响其他结果
   const broken = new SearchOrchestrator({
     apps: { search: async () => { throw new Error('boom'); } } as unknown as import('../src/search/app.provider.js').AppProvider,
-    native: { search: async () => { throw new Error('boom'); } } as unknown as NativeNameProvider,
+    native: {
+      available: async () => ({ ok: false }),
+      search: async () => { throw new Error('boom'); },
+    } as unknown as NativeNameProvider,
     walk: walkFake,
     content: undefined,
   });

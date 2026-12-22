@@ -113,10 +113,15 @@ export function AdvancedPanel({
   };
 
   const toggleType = (type: SearchTypeGroup, next: boolean) => {
+    // types 为空表示「全部已启用类型」；取消勾选时以全部类型为基准展开成子集
+    const base = advanced.types.length === 0 ? enabledTypes : advanced.types;
     const types = next
-      ? enabledTypes.filter((item) => item === type || advanced.types.includes(item))
-      : advanced.types.filter((item) => item !== type);
-    onChange({ ...advanced, types });
+      ? enabledTypes.filter((item) => item === type || base.includes(item))
+      : base.filter((item) => item !== type);
+    // 至少保留一种类型（与设置页「至少保留一种文件类型」一致）
+    if (types.length === 0) return;
+    const all = enabledTypes.every((item) => types.includes(item));
+    onChange({ ...advanced, types: all ? [] : types });
   };
 
   return (

@@ -7798,6 +7798,10 @@ details.agent-block.is-open > summary.agent-block-head::after {
 .search-toolbar-hint {
   margin-left: auto;
 }
+/* 两段式检索：内容结果补齐中的提示（此时不展示「没找到」） */
+.search-refining {
+  margin: 0 0 8px;
+}
 
 /* 空闲态：说明 + 检索范围卡片 */
 .search-idle {

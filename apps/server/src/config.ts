@@ -50,6 +50,10 @@ export interface AppConfig {
   toolExecQueueMax: number;
   /** 批量执行整体超时（毫秒） */
   toolExecBatchTimeoutMs: number;
+  /** OCR 并发识别度（1–8，默认 4） */
+  ocrConcurrency: number;
+  /** 智能体单轮会话最长时长（毫秒），设置页未指定时生效 */
+  agentTurnTimeoutMs: number;
   /** 可执行笔记：内核 / 超时 / 输出上限 / 失败策略 / 日志保留期 */
   noteExec: {
     kernelIdleMs: number;
@@ -129,6 +133,18 @@ export function loadConfig(): AppConfig {
     'TOOL_EXEC_BATCH_TIMEOUT_MS',
   );
 
+  // OCR 并发识别：默认 4，范围 1–8；越界回退默认并告警（D20）
+  const ocrConcurrency = parseIntInRange(process.env.OCR_CONCURRENCY, 4, 1, 8, 'OCR_CONCURRENCY');
+
+  // 智能体单轮时长：默认 60 分钟；设置页（Settings.agent.turnTimeoutMin）优先
+  const agentTurnTimeoutMs = parseIntInRange(
+    process.env.AGENT_TURN_TIMEOUT_MS,
+    3_600_000,
+    60_000,
+    14_400_000,
+    'AGENT_TURN_TIMEOUT_MS',
+  );
+
   if (corsOrigins.length === 0) {
     throw new Error('[config] CORS_ORIGIN 不能为空');
   }
@@ -201,6 +217,8 @@ export function loadConfig(): AppConfig {
     toolExecConcurrency,
     toolExecQueueMax,
     toolExecBatchTimeoutMs,
+    ocrConcurrency,
+    agentTurnTimeoutMs,
     noteExec,
   };
 }

@@ -28,6 +28,18 @@ export interface ActiveAgent {
 }
 
 /**
+ * 单轮时长优先级解析：设置页（分钟，>0 生效）> 服务端默认（env / 代码默认）。
+ * 集中在一处便于测试，会话层只消费结果。
+ */
+export function resolveTurnTimeoutMs(
+  turnTimeoutMin: number | undefined,
+  defaultMs: number,
+): number {
+  const minutes = turnTimeoutMin ?? 0;
+  return minutes > 0 ? minutes * 60_000 : defaultMs;
+}
+
+/**
  * 智能体业务层：探测结果、生效智能体、默认模型/权限、发起一轮会话。
  * 不含任何具体智能体分支（全部通过 AgentProvider 接口）。
  */
@@ -38,6 +50,8 @@ export class AgentService {
     private readonly options: AgentOptionsService,
     private readonly sessions: SessionManager,
     private readonly history: AgentSessionHistoryService,
+    /** 单轮默认时长（毫秒），来自 AppConfig.agentTurnTimeoutMs */
+    private readonly agentTurnTimeoutMs: number,
   ) {}
 
   async listAgents(opts: { refresh?: boolean } = {}): Promise<AgentAvailability[]> {
@@ -65,6 +79,7 @@ export class AgentService {
       mode: settings.agent?.mode ?? 'chat',
       defaultCwd: settings.agent?.defaultCwd,
       perAgent: settings.agent?.perAgent ?? {},
+      turnTimeoutMin: settings.agent?.turnTimeoutMin,
     };
   }
 
@@ -179,6 +194,7 @@ export class AgentService {
       model,
       permissionMode,
       cwd,
+      maxDurationMs: resolveTurnTimeoutMs(settings.turnTimeoutMin, this.agentTurnTimeoutMs),
     });
 
     // 用户消息立即落盘（不依赖 CLI 回显），保证历史重放首条就是提问

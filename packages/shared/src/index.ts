@@ -6,6 +6,9 @@ export * from './note-exec';
 // 查找功能：统一检索类型与纯函数契约（前后端唯一实现）
 export * from './search';
 
+// RAG 检索：分块、降级与状态契约（前后端唯一实现）
+export * from './rag';
+
 import type { ExecLanguage } from './note-exec';
 import type { IndexStatus, SearchSettings } from './search';
 
@@ -1150,6 +1153,8 @@ export interface AgentSettings {
   mode: AgentChatMode;
   defaultCwd?: string;
   perAgent?: Partial<Record<AgentId, AgentPerAgentSettings>>;
+  /** 单轮最长时长（分钟）；0/undefined = 使用服务端默认（env / 60 分钟） */
+  turnTimeoutMin?: number;
 }
 
 /** 发起一轮聊天的请求（WS start 帧） */

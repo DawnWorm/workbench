@@ -180,6 +180,10 @@ export function SearchSettingsTab() {
   const ratio = status ? tombstoneRatio(status) : null;
   const progress = status?.progress;
   const percent = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
+  // OCR 进度（D19）：done / (done + pending)，运行中随状态推送刷新
+  const ocr = status?.ocr;
+  const ocrTotal = ocr ? ocr.done + ocr.pending : 0;
+  const ocrPercent = ocr && ocrTotal > 0 ? Math.min(100, Math.round((ocr.done / ocrTotal) * 100)) : 0;
 
   return (
     <div className="search-settings">
@@ -495,9 +499,14 @@ export function SearchSettingsTab() {
 
         {status?.error && <div className="callout danger">{status.error}</div>}
         {status && (status.ocr.pending > 0 || status.ocr.done > 0 || status.ocr.reason) && (
-          <div className="field-hint">
-            {t('settings.search.ocrStatus', { done: status.ocr.done, pending: status.ocr.pending })}
-            {status.ocr.reason ? ` · ${status.ocr.reason}` : ''}
+          <div className="search-progress">
+            <div className="search-progress-bar">
+              <span style={{ width: `${ocrPercent}%` }} />
+            </div>
+            <div className="field-hint">
+              {t('settings.search.ocrStatus', { done: status.ocr.done, pending: status.ocr.pending })}
+              {status.ocr.reason ? ` · ${status.ocr.reason}` : ''}
+            </div>
           </div>
         )}
         {ratio !== null && ratio > 1.5 && (
@@ -563,6 +572,26 @@ export function SearchSettingsTab() {
               disabled={busy !== ''}
             >
               {t('settings.search.refresh')}
+            </button>
+          )}
+          {hasIndex && search.index.ocr && status?.ocr.available && (
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => void runIndexAction('ocr')}
+              disabled={busy !== '' || Boolean(status?.ocr.running)}
+            >
+              {status?.ocr.running ? t('settings.search.ocrRunning') : t('settings.search.ocrStart')}
+            </button>
+          )}
+          {status?.ocr.running && (
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => void runIndexAction('ocr/cancel')}
+              disabled={busy !== ''}
+            >
+              {t('settings.search.ocrStop')}
             </button>
           )}
           {hasIndex && !building && (

@@ -264,6 +264,18 @@ def list_apps(refresh: bool = False):
     return request("GET", f"/api/apps{suffix}")
 
 
+# ---------------- RAG 检索（只读，不走确认闸门） ----------------
+
+def rag_status():
+    """索引 / OCR / 缓存状态（GET /api/rag/status）。"""
+    return request("GET", "/api/rag/status")
+
+
+def rag_retrieve(payload: dict):
+    """分块检索（POST /api/rag/retrieve）；只读，不触发 write() 确认闸门。"""
+    return request("POST", "/api/rag/retrieve", payload)
+
+
 # ---------------- 输出辅助 ----------------
 
 def dump(value) -> None:

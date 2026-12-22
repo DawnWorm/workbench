@@ -55,13 +55,14 @@ export function useIndexStatus() {
     };
   }, []);
 
-  // 建立/重建期间轮询兜底（WS 未连上时也能看到进度）
+  // 建立/重建或 OCR 排空期间轮询兜底（WS 未连上时也能看到进度）
   const active = status?.state === 'building' || status?.state === 'rebuilding';
+  const ocrActive = status?.ocr.running === true;
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => void refresh(), 1500);
+    if (!active && !ocrActive) return;
+    const timer = setInterval(() => void refresh(), active ? 1500 : 2000);
     return () => clearInterval(timer);
-  }, [active, refresh]);
+  }, [active, ocrActive, refresh]);
 
   return { status, refresh };
 }

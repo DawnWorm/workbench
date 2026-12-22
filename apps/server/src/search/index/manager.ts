@@ -16,7 +16,7 @@ import { isSearchConfigured, searchManifestFingerprint } from '../index-status.j
 import { extractByKind } from '../extract/index.js';
 import { prescan, type PrescanResult } from './manifest.js';
 import { buildIndex, isAbortError } from './builder.js';
-import { OcrQueue, type OcrRunResult } from '../ocr/queue.js';
+import { OcrQueue } from '../ocr/queue.js';
 import type { OcrEngine } from '../ocr/types.js';
 import {
   BUILD_DB_NAME,
@@ -61,6 +61,21 @@ const AUTO_REFRESH_INITIAL_MS = 30_000;
 const AUTO_REFRESH_INTERVAL_MS = 10 * 60_000;
 
 const PROGRESS_THROTTLE_MS = 200;
+/** 服务启动后遗留 OCR 待处理的自动续跑延迟（D15） */
+const OCR_RESUME_DELAY_MS = 10_000;
+
+/** OCR 排空触发结果（D16） */
+export interface OcrStartResult {
+  started: boolean;
+  running: boolean;
+  pending: number;
+}
+
+/** OCR 排空取消结果（D19）：当前批次结束后停止，已处理结果保留 */
+export interface OcrCancelResult {
+  running: boolean;
+  pending: number;
+}
 
 /**
  * 索引生命周期（§9.1 / §9.2）：状态派生、建立/重建、暂停/继续/取消、清理。
@@ -77,10 +92,22 @@ export class IndexManager extends EventEmitter {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshInterval: ReturnType<typeof setInterval> | null = null;
   private ocrRunning = false;
+  /** 用户取消时置 true，通知排空循环在当前批次结束后退出（D14） */
+  private ocrCancelled = false;
   private ocrPending = 0;
   private ocrDone = 0;
 
-  constructor(private readonly deps: { dataDir: string; settings: SettingsService; ocr?: OcrEngine }) {
+  constructor(
+    private readonly deps: {
+      dataDir: string;
+      settings: SettingsService;
+      ocr?: OcrEngine;
+      /** OCR 并发识别度（默认 4，范围 1–8；D20） */
+      ocrConcurrency?: number;
+      /** 测试注入：启动续跑延迟，缺省 10s */
+      ocrResumeDelayMs?: number;
+    },
+  ) {
     super();
   }
 
@@ -99,6 +126,16 @@ export class IndexManager extends EventEmitter {
   /** 启动时读一次 meta；运行期不主动 stat 索引（异常由查询层惰性降级） */
   init(): void {
     this.reloadMeta();
+    this.scheduleOcrResume();
+  }
+
+  /** 服务启动后遗留 ocr_pending 的自动续跑（D15）：OCR 开启且引擎可用时延迟启动 */
+  private scheduleOcrResume(): void {
+    const engine = this.deps.ocr;
+    const search = withSearchDefaults(this.deps.settings.get());
+    if (this.ocrPending <= 0 || !engine?.available || !search.index.ocr || !this.current) return;
+    const timer = setTimeout(() => this.startOcrDrain(), this.deps.ocrResumeDelayMs ?? OCR_RESUME_DELAY_MS);
+    timer.unref?.();
   }
 
   private reloadMeta(): void {
@@ -187,6 +224,7 @@ export class IndexManager extends EventEmitter {
         reason: this.deps.ocr?.reason,
         pending: this.ocrPending,
         done: this.ocrDone,
+        running: this.ocrRunning,
       },
     };
   }
@@ -229,8 +267,10 @@ export class IndexManager extends EventEmitter {
     };
     this.paused = false;
     this.failure = null;
+    this.ocrCancelled = false;
     this.emitStatus(true);
 
+    let completed = false;
     this.taskPromise = (async () => {
       try {
         const scan = await prescan(search, { signal: controller.signal });
@@ -256,7 +296,7 @@ export class IndexManager extends EventEmitter {
         this.paused = false;
         this.failure = null;
         this.reloadMeta();
-        void this.runOcrQueue();
+        completed = true;
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) {
           if (controller.signal.reason === 'cancel') {
@@ -273,6 +313,8 @@ export class IndexManager extends EventEmitter {
         this.task = null;
         this.taskPromise = null;
         this.emitStatus(true);
+        // 建库成功后必须在任务清理之后启动 OCR（D13）：runOcrQueue 旧实现在 task 非空时直接 no-op
+        if (completed) queueMicrotask(() => this.startOcrDrain());
       }
     })();
 
@@ -339,6 +381,8 @@ export class IndexManager extends EventEmitter {
   }
 
   async cancel(): Promise<IndexStatus> {
+    // 通知后台 OCR 排空在当前批次结束后退出（D14）
+    this.ocrCancelled = true;
     if (this.task) {
       this.task.controller.abort('cancel');
       await this.taskPromise;
@@ -467,26 +511,58 @@ export class IndexManager extends EventEmitter {
     }
   }
 
-  /** 运行 OCR 队列（§10.4）：引擎不可用 / 未开启 OCR / 无待识别时直接跳过 */
-  async runOcrQueue(): Promise<OcrRunResult | null> {
+  /**
+   * 启动后台 OCR 排空（D14/D16）：防重入，立即返回；引擎不可用 / 未开启 OCR / 无索引时不启动。
+   * 每轮 `queue.drain` 用 60s 预算让出事件循环并刷新状态，结束后立即进入下一轮，
+   * 直到 `pending=0`、用户取消或建库开始；`ocrRunning` 全程保持 true。
+   */
+  startOcrDrain(): OcrStartResult {
     const engine = this.deps.ocr;
     const search = withSearchDefaults(this.deps.settings.get());
-    if (!engine?.available || !search.index.ocr) return null;
-    if (this.ocrRunning || this.task || !this.current) return null;
-    this.ocrRunning = true;
-    try {
-      const queue = new OcrQueue({
-        dbPath: this.dbPath,
-        engine,
-        maxPages: () => withSearchDefaults(this.deps.settings.get()).index.ocrMaxPages,
-      });
-      const result = await queue.runOnce();
-      this.reloadMeta();
-      this.emitStatus(true);
-      return result;
-    } finally {
-      this.ocrRunning = false;
+    // 建库进行中不启动排空（与建库互斥）；建库成功后会由 finally 自动触发
+    if (this.ocrRunning || this.task || !engine?.available || !search.index.ocr || !this.current) {
+      return { started: false, running: this.ocrRunning, pending: this.ocrPending };
     }
+    this.ocrRunning = true;
+    this.ocrCancelled = false;
+    this.emitStatus(true);
+    void (async () => {
+      try {
+        const queue = new OcrQueue({
+          dbPath: this.dbPath,
+          engine,
+          maxPages: () => withSearchDefaults(this.deps.settings.get()).index.ocrMaxPages,
+          concurrency: this.deps.ocrConcurrency,
+        });
+        // 一次触发连续排空：单轮预算用尽后立即续排，直到清空 / 取消 / 建库开始（D14）
+        while (!this.task && !this.ocrCancelled) {
+          const result = await queue.drain({
+            shouldStop: () => Boolean(this.task) || this.ocrCancelled,
+            onBatch: () => {
+              this.reloadMeta();
+              this.emitStatus();
+            },
+          });
+          this.reloadMeta();
+          this.emitStatus();
+          if (result.pending === 0 || !result.stopped) break;
+        }
+      } catch {
+        /* 排空异常不阻断服务：状态在 finally 重新读取 */
+      } finally {
+        this.ocrRunning = false;
+        this.ocrCancelled = false;
+        this.reloadMeta();
+        this.emitStatus(true);
+      }
+    })();
+    return { started: true, running: true, pending: this.ocrPending };
+  }
+
+  /** 取消 OCR 排空（D19）：置取消标志，当前批次结束后停止，已处理结果保留 */
+  cancelOcr(): OcrCancelResult {
+    if (this.ocrRunning) this.ocrCancelled = true;
+    return { running: this.ocrRunning, pending: this.ocrPending };
   }
 
   /** 启动自动增量（§9.3）：首轮 30s，此后每 10 分钟；仅在 ready 时执行 */
@@ -511,7 +587,7 @@ export class IndexManager extends EventEmitter {
     if (this.getStatus().state !== 'ready') return;
     try {
       await this.refresh();
-      await this.runOcrQueue();
+      this.startOcrDrain();
     } catch {
       /* 下一轮再试 */
     }

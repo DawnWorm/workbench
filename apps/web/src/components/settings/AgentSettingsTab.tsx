@@ -32,6 +32,9 @@ export function AgentSettingsTab() {
   const [error, setError] = useState('');
   // setActive 后触发技能同步：token 变化即触发一次，同步失败不影响生效
   const [autoSync, setAutoSync] = useState<{ agentId: AgentId; token: number } | null>(null);
+  // 单轮最长时长（全局）：留空 / 0 = 使用服务端默认；保存后下一轮生效
+  const [turnTimeoutInput, setTurnTimeoutInput] = useState('');
+  const [turnTimeoutSaved, setTurnTimeoutSaved] = useState(false);
 
   const agentSettings: AgentSettings = settings?.agent ?? { activeId: null, mode: 'chat' };
 
@@ -77,6 +80,12 @@ export function AgentSettingsTab() {
     void load();
   }, [load]);
 
+  // 服务端值变化（首次加载 / 保存成功）时回填输入框
+  useEffect(() => {
+    const v = settings?.agent?.turnTimeoutMin;
+    setTurnTimeoutInput(v && v > 0 ? String(v) : '');
+  }, [settings?.agent?.turnTimeoutMin]);
+
   const save = async (patch: Partial<AgentSettings>): Promise<boolean> => {
     setSaving(true);
     setSettings((prev) => (prev ? { ...prev, agent: { ...agentSettings, ...patch } } : prev));
@@ -95,6 +104,24 @@ export function AgentSettingsTab() {
   const savePerAgent = async (id: AgentId, patch: Record<string, unknown>): Promise<boolean> => {
     const current = agentSettings.perAgent?.[id] ?? {};
     return save({ perAgent: { [id]: { ...current, ...patch } } });
+  };
+
+  /** 提交单轮最长时长：空 / 0 = 默认；1–240 的整数，非法时本地拦截并回填原值 */
+  const commitTurnTimeout = async (): Promise<void> => {
+    const raw = turnTimeoutInput.trim();
+    const parsed = raw === '' ? 0 : Number(raw);
+    const current = settings?.agent?.turnTimeoutMin ?? 0;
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 240) {
+      setError(t('settings.agent.turnTimeoutInvalid'));
+      setTurnTimeoutInput(current > 0 ? String(current) : '');
+      return;
+    }
+    setTurnTimeoutSaved(false);
+    if (parsed === current) return;
+    if (await save({ turnTimeoutMin: parsed })) {
+      setError('');
+      setTurnTimeoutSaved(true);
+    }
   };
 
   /** 保存后询问是否立即生效：立即生效会新增会话，需二次确认 */
@@ -158,6 +185,29 @@ export function AgentSettingsTab() {
 
         {error && <div className="agent-notice danger">{error}</div>}
         {loading && <div className="settings-hint">{t('settings.agent.detecting')}</div>}
+
+        <div className="agent-field-block" style={{ marginBottom: 16, maxWidth: 320 }}>
+          <span>{t('settings.agent.turnTimeoutLabel')}</span>
+          <input
+            className="agent-input-inline"
+            type="number"
+            min={0}
+            max={240}
+            step={1}
+            value={turnTimeoutInput}
+            placeholder="60"
+            onChange={(e) => {
+              setTurnTimeoutInput(e.target.value);
+              setTurnTimeoutSaved(false);
+            }}
+            onBlur={() => void commitTurnTimeout()}
+            style={{ width: 140 }}
+          />
+          <span className="settings-hint">{t('settings.agent.turnTimeoutHint')}</span>
+          {turnTimeoutSaved && (
+            <span className="settings-hint">{t('settings.agent.turnTimeoutSaved')}</span>
+          )}
+        </div>
 
         <div className="agent-list">
           {agents.map((a) => {

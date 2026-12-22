@@ -21,6 +21,15 @@ export interface LocalResult {
 
 export const EMPTY_LOCAL: LocalResult = { apps: [], files: [], content: { enabled: false }, name: {} };
 
+/** 两段式合并：保留第一段（文件名）顺序，再追加第二段新增的条目（内容 / 遍历命中） */
+function mergeLocal(base: LocalResult, next: LocalResult): LocalResult {
+  const seen = new Set(base.files.map((file) => file.path));
+  return {
+    ...next,
+    files: [...base.files, ...next.files.filter((file) => !seen.has(file.path))],
+  };
+}
+
 /** 高级选项：只做当次收窄（§4.2） */
 export interface AdvancedFilter {
   dirs: string[];
@@ -66,6 +75,8 @@ export function useGlobalSearch() {
   const [hits, setHits] = useState<WorkbenchHit[]>([]);
   const [local, setLocal] = useState<LocalResult>(EMPTY_LOCAL);
   const [loading, setLoading] = useState(false);
+  /** 第二段（内容索引 / 遍历兜底）仍在后台补齐：期间不展示「没找到」 */
+  const [refining, setRefining] = useState(false);
   const [error, setError] = useState('');
   const [settings, setSettings] = useState<SearchSettings | null>(null);
   const [status, setStatus] = useState<IndexStatus | null>(null);
@@ -112,24 +123,33 @@ export function useGlobalSearch() {
         setHits([]);
         setLocal(EMPTY_LOCAL);
         setLoading(false);
+        setRefining(false);
         setError('');
         return;
       }
       const ac = new AbortController();
       abortRef.current = ac;
       setLoading(true);
+      setRefining(false);
       setError('');
-      const params = new URLSearchParams();
-      params.set('q', trimmed);
-      params.set('mode', mode);
-      adv.dirs.forEach((dir) => params.append('dirs', dir));
-      adv.types.forEach((type) => params.append('types', type));
+      const buildQuery = (opts: { mode: 'name' | 'name+content'; fast?: boolean }) => {
+        const params = new URLSearchParams();
+        params.set('q', trimmed);
+        params.set('mode', opts.mode);
+        if (opts.fast) params.set('fast', '1');
+        adv.dirs.forEach((dir) => params.append('dirs', dir));
+        adv.types.forEach((type) => params.append('types', type));
+        return params.toString();
+      };
 
-      const [wb, loc] = await Promise.allSettled([
+      // 第一段：快结果（原生索引 es / 应用），不等遍历兜底与内容索引
+      const [wb, fastLocal] = await Promise.allSettled([
         api.get<{ hits: WorkbenchHit[] }>(`/api/search/workbench?q=${encodeURIComponent(trimmed)}`, {
           signal: ac.signal,
         }),
-        api.get<LocalResult>(`/api/search/local?${params.toString()}`, { signal: ac.signal }),
+        api.get<LocalResult>(`/api/search/local?${buildQuery({ mode: 'name', fast: true })}`, {
+          signal: ac.signal,
+        }),
       ]);
       if (ac.signal.aborted) return;
       if (wb.status === 'fulfilled') {
@@ -138,10 +158,24 @@ export function useGlobalSearch() {
         setHits([]);
         setError((wb.reason as Error)?.message ?? t('sys.requestFailed', { p1: '' }));
       }
-      setLocal(loc.status === 'fulfilled' ? loc.value : EMPTY_LOCAL);
+      setLocal(fastLocal.status === 'fulfilled' ? fastLocal.value : EMPTY_LOCAL);
       setLoading(false);
-      if (wb.status === 'fulfilled' || loc.status === 'fulfilled') {
+      setRefining(true);
+      if (wb.status === 'fulfilled' || fastLocal.status === 'fulfilled') {
         setRecent((prev) => pushRecent(prev, trimmed));
+      }
+
+      // 第二段：后台补齐遍历兜底与内容命中，完成后合并（文件名命中保持在前，其余追加）
+      try {
+        const full = await api.get<LocalResult>(`/api/search/local?${buildQuery({ mode })}`, {
+          signal: ac.signal,
+        });
+        if (ac.signal.aborted) return;
+        setLocal((prev) => mergeLocal(prev, full));
+      } catch {
+        /* 慢路径失败时保留第一段结果 */
+      } finally {
+        if (!ac.signal.aborted) setRefining(false);
       }
     },
     [t],
@@ -173,6 +207,7 @@ export function useGlobalSearch() {
     setHits([]);
     setLocal(EMPTY_LOCAL);
     setLoading(false);
+    setRefining(false);
     setError('');
   }, []);
 
@@ -200,6 +235,7 @@ export function useGlobalSearch() {
     hits,
     local,
     loading,
+    refining,
     error,
     settings,
     status,

@@ -60,7 +60,7 @@ async function resolveWithTiming(open: OpenService, input: string, dirs: string[
 }
 
 /** 高级选项收窄校验：目录必须是默认目录或其子目录；类型必须是已启用类型 */
-function resolveScope(
+export function resolveScope(
   settings: ReturnType<SettingsService['get']>,
   rawDirs: string[],
   rawTypes: string[],
@@ -164,18 +164,24 @@ export function registerSearchRoutes(
     return reply.send(await deps.indexManager.clear());
   });
 
-  // 增量更新（§9.3）：设置页「立即更新」与自动增量共用同一入口；手动更新后顺带消费 OCR 队列
+  // 增量更新（§9.3）：只返回增量结果，OCR 改为后台启动，不再等待排空（D16）
   app.post('/api/search/index/refresh', async (_req, reply) => {
     if (!deps.indexManager) throw new ValidationError('索引服务未启用');
     const result = await deps.indexManager.refresh();
-    await deps.indexManager.runOcrQueue();
+    deps.indexManager.startOcrDrain();
     return reply.send(result);
   });
 
-  // 手动触发 OCR 队列（§10.4）；引擎不可用时返回 null
+  // 手动触发 OCR 后台排空（D16）：立即返回 { started, running, pending }
   app.post('/api/search/index/ocr', async (_req, reply) => {
     if (!deps.indexManager) throw new ValidationError('索引服务未启用');
-    return reply.send(await deps.indexManager.runOcrQueue());
+    return reply.send(deps.indexManager.startOcrDrain());
+  });
+
+  // 取消 OCR 排空（D19）：当前批次结束后停止，已处理结果保留
+  app.post('/api/search/index/ocr/cancel', async (_req, reply) => {
+    if (!deps.indexManager) throw new ValidationError('索引服务未启用');
+    return reply.send(deps.indexManager.cancelOcr());
   });
 
   // 高级选项的目录树：只允许在默认检索目录范围内逐层展开（§4.2）
@@ -203,7 +209,14 @@ export function registerSearchRoutes(
   });
 
   app.get<{
-    Querystring: { q?: string; dirs?: string | string[]; types?: string | string[]; mode?: string };
+    Querystring: {
+      q?: string;
+      dirs?: string | string[];
+      types?: string | string[];
+      mode?: string;
+      /** fast=1：只返回原生索引 / 应用等快结果，不等遍历兜底（前端两段式渲染的第一段） */
+      fast?: string;
+    };
   }>('/api/search/local', async (req, reply) => {
     const q = req.query.q ?? '';
     const terms = parseSearchQuery(q);
@@ -232,6 +245,7 @@ export function registerSearchRoutes(
         dirs,
         types,
         mode: contentEnabled ? 'name+content' : 'name',
+        fast: req.query.fast === '1',
         signal: controller.signal,
       });
       if (requestedContent && !contentEnabled) {

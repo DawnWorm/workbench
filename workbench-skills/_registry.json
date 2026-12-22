@@ -36,6 +36,13 @@
       "description": "体检工具 / 模块 / 流水线的脚本路径、cwd、解释器与应用标识，分级修复或建议删除",
       "entry": "scripts/repair.py",
       "requires": ["_shared/wb_api.py", "_shared/downloader.py"]
+    },
+    {
+      "name": "workbench-rag",
+      "version": "1.1.0",
+      "description": "查本机资料 / 文档、总结本机文件或笔记、找配置 / 脚本 / 接口 / 符号出处并按 citation 给出引用；只读免确认",
+      "entry": "scripts/rag.py",
+      "requires": ["_shared/wb_api.py"]
     }
   ]
 }

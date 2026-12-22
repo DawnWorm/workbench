@@ -241,9 +241,12 @@ export function SearchPanel({
             </section>
           )}
         </div>
-      ) : search.loading && search.total === 0 ? (
+      ) : (search.loading || search.refining) && search.total === 0 ? (
         <div className="empty">
-          <div className="empty-title">{t('common.loading')}</div>
+          <div className="empty-title">
+            {search.refining ? t('search.refining') : t('common.loading')}
+          </div>
+          {search.refining && <div className="empty-desc">{t('search.refiningHint')}</div>}
         </div>
       ) : search.total === 0 ? (
         <div className="empty search-empty">
@@ -260,7 +263,10 @@ export function SearchPanel({
           </div>
         </div>
       ) : (
-        <SearchResults hits={search.hits} local={search.local} handlers={handlers} pending={pending} />
+        <>
+          {search.refining && <div className="field-hint search-refining">{t('search.refiningHint')}</div>}
+          <SearchResults hits={search.hits} local={search.local} handlers={handlers} pending={pending} />
+        </>
       )}
 
       {openWith && (

@@ -13,7 +13,16 @@ export interface EverythingCli {
  */
 export function findEverythingCli(manual?: string): EverythingCli | undefined {
   const trimmed = manual?.trim();
-  if (trimmed && fs.existsSync(trimmed)) return { path: trimmed, manual: true };
+  if (trimmed && fs.existsSync(trimmed)) {
+    const base = path.basename(trimmed).toLowerCase();
+    // 手动关联的必须是命令行 es.exe：关联 GUI 主程序会把搜索参数当窗口参数（搜不到结果还会弹窗）
+    if (base === 'es.exe') return { path: trimmed, manual: true };
+    if (base === 'everything.exe') {
+      // 关联到 Everything 主程序时，自动改用同目录的 es.exe
+      const sibling = path.join(path.dirname(trimmed), 'es.exe');
+      if (fs.existsSync(sibling)) return { path: sibling, manual: true };
+    }
+  }
 
   const found = which('es');
   if (found) return { path: found, manual: false };

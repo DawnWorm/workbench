@@ -169,6 +169,8 @@ export interface OcrStatus {
   guideNoteId?: string;
   pending: number;
   done: number;
+  /** 后台排空是否运行中（D16） */
+  running?: boolean;
 }
 
 export interface IndexStatus {

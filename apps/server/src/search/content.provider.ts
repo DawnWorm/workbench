@@ -146,7 +146,9 @@ export class ContentProvider {
         const clauses = ctx.dirs.map(() => "(f.path = ? OR f.path LIKE ? ESCAPE '\\')");
         sql += ` AND (${clauses.join(' OR ')})`;
         for (const dir of ctx.dirs) {
-          params.push(dir, `${escapeLike(dir)}${path.sep}%`);
+          // 注意：分隔符必须一起转义。Windows 下 `${escapeLike(dir)}\\${'%'}` 会变成 `\%`，
+          // 在 ESCAPE '\' 语义里是「字面百分号」，导致所有目录条件恒不命中（内容检索直接空结果）。
+          params.push(dir, `${escapeLike(dir + path.sep)}%`);
         }
       }
       sql += ' ORDER BY bm25(files_fts), f.mtime DESC LIMIT ?';
