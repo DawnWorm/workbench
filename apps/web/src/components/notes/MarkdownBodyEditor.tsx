@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ClipboardEvent,
   type ReactNode,
 } from 'react';
 import { useI18n } from '../../i18n';
@@ -22,6 +23,7 @@ import {
   type TextSelection,
 } from './noteEditorTools';
 import { stripExecComments } from './noteExecEditor';
+import { pickImageFiles } from './notePaste';
 import {
   renderedOffsetToSource,
   replaceBlock,
@@ -91,6 +93,91 @@ function offsetFromPoint(root: HTMLElement, x: number, y: number): number | null
   return acc;
 }
 
+/**
+ * textarea 内坐标 → 文本偏移（拖放落点用）。
+ * textarea 不支持按坐标取光标，这里用镜像 div 复刻排版后按「行 → 列」两段二分定位。
+ */
+function textareaOffsetFromPoint(textarea: HTMLTextAreaElement, x: number, y: number): number {
+  const value = textarea.value;
+  const rect = textarea.getBoundingClientRect();
+  const style = window.getComputedStyle(textarea);
+  const padLeft = parseFloat(style.paddingLeft) || 0;
+  const padRight = parseFloat(style.paddingRight) || 0;
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const borderLeft = parseFloat(style.borderLeftWidth) || 0;
+  const borderTop = parseFloat(style.borderTopWidth) || 0;
+  const contentWidth = Math.max(0, textarea.clientWidth - padLeft - padRight);
+
+  const mirror = document.createElement('div');
+  const copied = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textTransform', 'wordSpacing', 'textIndent'] as const;
+  for (const prop of copied) mirror.style[prop] = style[prop];
+  mirror.style.position = 'absolute';
+  mirror.style.top = '0';
+  mirror.style.left = '-9999px';
+  mirror.style.boxSizing = 'content-box';
+  mirror.style.width = `${contentWidth}px`;
+  mirror.style.padding = '0';
+  mirror.style.border = '0';
+  mirror.style.height = 'auto';
+  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.overflowWrap = 'break-word';
+  mirror.style.overflow = 'hidden';
+  mirror.style.visibility = 'hidden';
+  const textNode = document.createTextNode('');
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  mirror.append(textNode, marker);
+  document.body.appendChild(mirror);
+
+  // 文本起点（镜像 div 无内边距，故按 textarea 的边框 + 内边距 + 滚动量换算）
+  const originX = rect.left + borderLeft + padLeft - textarea.scrollLeft;
+  const originY = rect.top + borderTop + padTop - textarea.scrollTop;
+  const topAt = (offset: number) => {
+    textNode.data = value.slice(0, offset);
+    return marker.getBoundingClientRect().top - originY;
+  };
+
+  // 1) 找落点所在行的起止偏移（top 随偏移单调不减）
+  let lo = 0;
+  let hi = value.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (topAt(mid) > y) hi = mid;
+    else lo = mid + 1;
+  }
+  const lineEnd = lo;
+  const lineTop = lineEnd > 0 ? topAt(lineEnd - 1) : 0;
+  lo = 0;
+  hi = lineEnd;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (topAt(mid) < lineTop) lo = mid + 1;
+    else hi = mid;
+  }
+  const lineStart = lo;
+
+  // 2) 行内按横向距离找最近的字符边界
+  let best = lineStart;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  lo = lineStart;
+  hi = lineEnd;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    textNode.data = value.slice(0, mid);
+    const left = marker.getBoundingClientRect().left - originX;
+    const distance = Math.abs(left - x);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = mid;
+    }
+    if (left < x) lo = mid + 1;
+    else hi = mid - 1;
+  }
+
+  mirror.remove();
+  return best;
+}
+
 /** 超级模式块内就地编辑态 */
 export interface MarkdownBlockEdit {
   index: number;
@@ -109,6 +196,12 @@ export interface MarkdownBodyEditorHandle {
   insertEmbed(kind: 'tool' | 'pipeline', id: string, name: string): void;
   /** 当前插入偏移（执行单元插入用；超级模式取块内光标） */
   insertionOffset(): number;
+  /** 拖放坐标是否落在正文可编辑文本区（用于判断是否接受插入拖拽） */
+  isBodyPoint(clientX: number, clientY: number): boolean;
+  /** 拖放坐标 → 正文偏移（不在正文文本区返回 null） */
+  offsetFromPoint(clientX: number, clientY: number): number | null;
+  /** 批量插入工具 / 流水线嵌入（按指定偏移，不传则按光标） */
+  insertEmbeds(items: Array<{ kind: 'tool' | 'pipeline'; id: string; name: string }>, offset?: number): void;
   /** 以新的正文替换（父组件算好执行单元后的正文；会清空块编辑） */
   applyBody(next: string): void;
   /** 聚焦编辑器 */
@@ -134,6 +227,8 @@ export interface MarkdownBodyEditorProps {
   emptyHint?: string;
   /** 正文占位符 */
   bodyPlaceholder?: string;
+  /** 粘贴图片回调：有图片时拦截默认粘贴并交给父级上传；不传则不拦截 */
+  onPasteImages?: (files: File[]) => void;
 }
 
 /**
@@ -153,6 +248,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       editableEmbeds = false,
       emptyHint,
       bodyPlaceholder,
+      onPasteImages,
     } = props;
     const { t } = useI18n();
 
@@ -166,6 +262,8 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
     // 同步滚动：记录上次触发时间，避免两侧 scroll 事件互相驱动形成回环
     const syncLockRef = useRef(0);
     const [syncScroll, setSyncScroll] = useState<boolean>(loadSyncScroll);
+    /** 工具栏展开组（列表 / 公式） */
+    const [menuOpen, setMenuOpen] = useState<'list' | 'math' | null>(null);
     const blockDoc = useMemo(() => splitBlocks(body), [body]);
 
     /** 合并正在编辑的块，得到"当前真实正文"（保存 / 脏检查 / 预览 / 草稿共用） */
@@ -273,6 +371,20 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       return cursorRef.current.start;
     };
 
+    /**
+     * 坐标命中的正文元素：用 elementsFromPoint 穿透下拉遮罩（拖拽时遮罩会盖住正文），
+     * 只有坐标确实落在正文文本区 / 渲染块上才返回元素。
+     */
+    const hitBodyElement = (x: number, y: number): HTMLElement | null => {
+      const stack = document.elementsFromPoint(x, y) as HTMLElement[];
+      const root = mode === 'super' ? document.querySelector('.note-super') : bodyRef.current;
+      if (!root) return null;
+      for (const el of stack) {
+        if (el === root || root.contains(el)) return el;
+      }
+      return null;
+    };
+
     // 进入块编辑后聚焦并恢复光标（只在切换块时执行，块内输入不打断）
     useEffect(() => {
       if (!blockEdit) return;
@@ -361,6 +473,51 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
           });
         },
         insertionOffset: () => insertionOffset(),
+        isBodyPoint: (x: number, y: number) => hitBodyElement(x, y) !== null,
+        offsetFromPoint: (x: number, y: number) => {
+          const hit = hitBodyElement(x, y);
+          if (!hit) return null;
+          if (mode !== 'super') {
+            const el = bodyRef.current;
+            if (!el) return null;
+            return textareaOffsetFromPoint(el, x, y);
+          }
+          // 超级模式：块内编辑时精确到字符，否则落在块首（追加区落在正文末尾）
+          const editing = blockRef.current;
+          if (editing && blockEdit && (hit === editing || editing.contains(hit))) {
+            const block = blockDoc.blocks[blockEdit.index];
+            if (!block) return null;
+            return block.start + Math.min(textareaOffsetFromPoint(editing, x, y), block.text.length);
+          }
+          const blockEl = hit.closest('[data-block-index]') as HTMLElement | null;
+          if (blockEl) {
+            const block = blockDoc.blocks[Number(blockEl.dataset.blockIndex)];
+            if (block) return block.start;
+          }
+          return hit.closest('.note-block-tail') ? body.length : null;
+        },
+        insertEmbeds: (items, offset) => {
+          if (readOnly || items.length === 0) return;
+          if (mode === 'super') {
+            appendNewBlock(items.map((item) => embedFence(item.kind, item.id, item.name)).join('\n\n'));
+            return;
+          }
+          let next = body;
+          let caret = offset ?? cursorRef.current.start;
+          for (const item of items) {
+            const res = insertEmbedTool(next, { start: caret, end: caret }, item.kind, item.id, item.name);
+            next = res.text;
+            caret = res.selection.end;
+          }
+          setBody(next);
+          cursorRef.current = { start: caret, end: caret };
+          requestAnimationFrame(() => {
+            const node = bodyRef.current;
+            if (!node) return;
+            node.focus();
+            node.setSelectionRange(caret, caret);
+          });
+        },
         applyBody: (next: string) => {
           setBlockEdit(null);
           setBody(next);
@@ -406,6 +563,15 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       syncScrollFrom(previewRef.current, bodyRef.current);
     };
 
+    /** 粘贴：仅当剪贴板含图片且允许上传时拦截，其余保持默认文本粘贴 */
+    const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (readOnly || !onPasteImages) return;
+      const files = pickImageFiles(e.clipboardData?.items);
+      if (files.length === 0) return;
+      e.preventDefault();
+      onPasteImages(files);
+    };
+
     const renderBlockEditor = () =>
       blockEdit ? (
         <AutoGrowTextarea
@@ -422,6 +588,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
           onSelect={(e) => setBlockEdit({ ...blockEdit, caret: e.currentTarget.selectionStart ?? 0 })}
           onBlur={commitBlock}
           onKeyDown={onBlockKeyDown}
+          onPaste={handlePaste}
         />
       ) : null;
 
@@ -436,6 +603,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
         placeholder={bodyPlaceholder ?? t('notes.bodyPlaceholder')}
         onChange={(e) => setBody(e.target.value)}
         onScroll={mode === 'split' ? handleSourceScroll : undefined}
+        onPaste={handlePaste}
         onSelect={(e) => {
           const el = e.currentTarget;
           cursorRef.current = { start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 };
@@ -517,21 +685,77 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
               <button type="button" className="note-md-btn bold" title={t('notes.mdTool.bold')} {...actionProps} onClick={() => runAction('bold')}>B</button>
               <button type="button" className="note-md-btn italic" title={t('notes.mdTool.italic')} {...actionProps} onClick={() => runAction('italic')}>I</button>
               <button type="button" className="note-md-btn strike" title={t('notes.mdTool.strike')} {...actionProps} onClick={() => runAction('strike')}>S</button>
+              {/* 行内代码与块级代码相邻 */}
               <button type="button" className="note-md-btn" title={t('notes.mdTool.code')} {...actionProps} onClick={() => runAction('code')}>{'</>'}</button>
+              <button type="button" className="note-md-btn" title={t('notes.mdTool.codeblock')} {...actionProps} onClick={() => runAction('codeblock')}>{'{ }'}</button>
             </div>
             <span className="note-md-sep" />
             <div className="note-md-group">
               <button type="button" className="note-md-btn" title={t('notes.mdTool.quote')} {...actionProps} onClick={() => runAction('quote')}>“”</button>
-              <button type="button" className="note-md-btn" title={t('notes.mdTool.ul')} {...actionProps} onClick={() => runAction('ul')}>•</button>
-              <button type="button" className="note-md-btn" title={t('notes.mdTool.ol')} {...actionProps} onClick={() => runAction('ol')}>1.</button>
-              <button type="button" className="note-md-btn" title={t('notes.mdTool.task')} {...actionProps} onClick={() => runAction('task')}>[ ]</button>
+              <div className="menu-anchor">
+                <button
+                  type="button"
+                  className={`note-md-btn ${menuOpen === 'list' ? 'active' : ''}`}
+                  title={t('notes.mdTool.list')}
+                  aria-label={t('notes.mdTool.list')}
+                  aria-expanded={menuOpen === 'list'}
+                  {...actionProps}
+                  onClick={() => setMenuOpen(menuOpen === 'list' ? null : 'list')}
+                >
+                  ☰
+                </button>
+                {menuOpen === 'list' && (
+                  <>
+                    <div className="menu-backdrop" onClick={() => setMenuOpen(null)} />
+                    <div className="dropdown-menu note-md-menu">
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('ul'); }}>• {t('notes.mdTool.ul')}</button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('ol'); }}>1. {t('notes.mdTool.ol')}</button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('task'); }}>☐ {t('notes.mdTool.task')}</button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
             <span className="note-md-sep" />
             <div className="note-md-group">
               <button type="button" className="note-md-btn" title={t('notes.mdTool.table')} {...actionProps} onClick={() => runAction('table')}>▦</button>
               <button type="button" className="note-md-btn" title={t('notes.mdTool.link')} {...actionProps} onClick={() => runAction('link')}><IconExternal size={14} /></button>
               <button type="button" className="note-md-btn" title={t('notes.mdTool.divider')} {...actionProps} onClick={() => runAction('divider')}>—</button>
-              <button type="button" className="note-md-btn" title={t('notes.mdTool.codeblock')} {...actionProps} onClick={() => runAction('codeblock')}>{'{ }'}</button>
+              <div className="menu-anchor">
+                <button
+                  type="button"
+                  className={`note-md-btn math ${menuOpen === 'math' ? 'active' : ''}`}
+                  title={t('notes.mdTool.math')}
+                  aria-label={t('notes.mdTool.math')}
+                  aria-expanded={menuOpen === 'math'}
+                  {...actionProps}
+                  onClick={() => setMenuOpen(menuOpen === 'math' ? null : 'math')}
+                >
+                  Σ
+                </button>
+                {menuOpen === 'math' && (
+                  <>
+                    <div className="menu-backdrop" onClick={() => setMenuOpen(null)} />
+                    <div className="dropdown-menu note-md-menu">
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('math'); }}>
+                        {t('notes.mdTool.mathInline')}
+                      </button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('mathblock'); }}>
+                        {t('notes.mdTool.mathBlock')}
+                      </button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('sup'); }}>
+                        {t('notes.mdTool.sup')}
+                      </button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('sub'); }}>
+                        {t('notes.mdTool.sub')}
+                      </button>
+                      <button type="button" onClick={() => { setMenuOpen(null); runAction('comb'); }}>
+                        {t('notes.mdTool.comb')}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
             {toolbarExtra}
           </div>
@@ -554,7 +778,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
         {mode === 'super' && (
           <div className="note-super">
             {blockDoc.blocks.map((block, index) => (
-              <div className="note-block" key={`${index}:${block.start}`}>
+              <div className="note-block" key={`${index}:${block.start}`} data-block-index={index}>
                 {blockEdit?.index === index ? (
                   renderBlockEditor()
                 ) : (

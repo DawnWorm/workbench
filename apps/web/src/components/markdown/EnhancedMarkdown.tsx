@@ -1,6 +1,9 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { CodeBlock } from './CodeBlock';
 import { EmbedFallback } from './EmbedFallback';
 import { EmbeddedEntityCard } from './EmbeddedEntityCard';
@@ -62,7 +65,8 @@ export function EnhancedMarkdown({
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
         components={components}
         urlTransform={resolveUrl ? (url) => resolveUrl(url) : undefined}
       >

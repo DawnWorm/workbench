@@ -3398,6 +3398,12 @@ details.agent-block.is-open > summary.agent-block-head::after {
   margin-bottom: 0;
 }
 
+/* 正文图片自适应容器宽度：宽图缩小、窄图不放大 */
+.md-body img {
+  max-width: 100%;
+  height: auto;
+}
+
 .md-body h1,
 .md-body h2,
 .md-body h3 {
@@ -7134,6 +7140,14 @@ details.agent-block.is-open > summary.agent-block-head::after {
 .note-md-btn.strike { text-decoration: line-through; }
 .note-md-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .note-md-btn:disabled:hover { background: transparent; color: var(--text-secondary); }
+/* 工具栏展开组（列表 / 公式） */
+.note-md-menu { min-width: 150px; }
+.note-md-btn.math { font-family: 'Cambria Math', 'Times New Roman', serif; font-size: 15px; font-weight: 700; }
+
+/* 数学公式（KaTeX）：块级公式过宽时横向滚动，不撑破正文宽度 */
+.md-body .katex { font-size: 1.05em; }
+.md-body .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.md-body .katex-error { color: var(--danger, #d33); }
 
 .note-editor-body .note-split-preview { max-height: 70vh; }
 .note-body-input.full { width: 100%; min-height: 420px; }
@@ -7159,7 +7173,31 @@ details.agent-block.is-open > summary.agent-block-head::after {
 }
 .note-block-tail:hover { border-color: var(--primary); color: var(--text-secondary); }
 
-.note-insert-menu { width: 320px; padding: 8px; }
+/* 插入工具 / 流水线面板：页签 + 搜索 + 分类折叠 + 多选 + 拖拽 */
+.note-insert-panel {
+  width: 380px;
+  max-height: 520px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.note-insert-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.note-insert-multi {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.note-insert-multi input { accent-color: var(--primary); cursor: pointer; }
 .note-insert-search {
   display: flex;
   align-items: center;
@@ -7167,7 +7205,6 @@ details.agent-block.is-open > summary.agent-block-head::after {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0 10px;
-  margin-bottom: 6px;
   color: var(--text-tertiary);
 }
 .note-insert-search input {
@@ -7179,28 +7216,35 @@ details.agent-block.is-open > summary.agent-block-head::after {
   min-width: 0;
 }
 .note-insert-search input:focus { box-shadow: none; border: none; }
-.note-insert-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
-.note-insert-item {
+.note-insert-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.note-insert-count {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.note-insert-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
-.note-insert-item:hover { background: var(--bg-hover); }
-.note-insert-name { font-weight: 600; white-space: nowrap; }
-.note-insert-desc {
-  color: var(--text-tertiary);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.note-insert-foot .field-hint { margin: 0; min-width: 0; }
+
+/* 拖拽到正文时的落区高亮 */
+.note-editor-dropzone { position: relative; border-radius: 10px; }
+.note-editor-dropzone.drag-over {
+  outline: 2px dashed var(--primary);
+  outline-offset: 4px;
+  background: var(--primary-soft);
 }
 
 .note-preview-modal { width: 860px; }
@@ -8113,16 +8157,12 @@ details.agent-block.is-open > summary.agent-block-head::after {
   background: var(--bg-subtle);
 }
 
-/* 保存栏：滚动时贴底 */
-.settings-actions-sticky {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  margin: 4px -26px -24px;
-  padding: 12px 26px;
+/* 保存栏：普通文档流（跨两列），不吸底、不覆盖上方内容 */
+.settings-actions-footer {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  padding-top: 16px;
   border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-card) 92%, transparent);
-  backdrop-filter: blur(10px);
 }
 
 @keyframes statusPulse {
@@ -8157,13 +8197,6 @@ details.agent-block.is-open > summary.agent-block-head::after {
 }
 
 @media (max-width: 640px) {
-  .settings-actions-sticky {
-    position: static;
-    margin: 0;
-    padding: 12px 0 0;
-    background: transparent;
-    backdrop-filter: none;
-  }
   .search-dir-add {
     grid-template-columns: 1fr;
   }

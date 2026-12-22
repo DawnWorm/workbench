@@ -471,7 +471,9 @@ export function AgentPage() {
             title={cwd ?? t('agent.chooseFolder')}
           >
             <IconFolder size={13} />
-            <span className="path">{cwd ? basename(cwd) : t('agent.chooseFolder')}</span>
+            <span className="path">
+              {picking ? t('agent.choosing') : cwd ? basename(cwd) : t('agent.chooseFolder')}
+            </span>
             {cwd && (
               <span
                 className="clear"

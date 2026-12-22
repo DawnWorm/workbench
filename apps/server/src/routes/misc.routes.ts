@@ -6,6 +6,7 @@ import type { ModuleService } from '../services/module.service.js';
 import type { ToolService } from '../services/tool.service.js';
 import type { PipelineService } from '../services/pipeline.service.js';
 import type { PlatformAdapter } from '../platform/adapter.js';
+import type { OpenService } from '../services/open.service.js';
 import type { Settings } from '@workbench/shared';
 import type { ReorderPayload } from '@workbench/shared';
 
@@ -17,6 +18,7 @@ export function registerMiscRoutes(
   toolService: ToolService,
   currentAdapter: PlatformAdapter,
   pipelineService: PipelineService,
+  open: OpenService,
 ): void {
   app.get('/api/settings', async () => settingsService.get());
 
@@ -61,17 +63,10 @@ export function registerMiscRoutes(
     return searchProvider.search(q ?? '', modules, tools, pipelines);
   });
 
-  // 列出系统已安装应用（供「选择应用」使用），结果缓存 5 分钟
-  let appsCache: { at: number; data: { appId: string; name: string; detail?: string }[] } | null = null;
+  // 列出系统已安装应用（供「选择应用」使用），缓存与已下发登记统一由 OpenService 管理
   app.get<{ Querystring: { refresh?: string } }>('/api/apps', async (req) => {
-    const force = req.query.refresh === '1';
-    const now = Date.now();
-    if (!force && appsCache && now - appsCache.at < 5 * 60 * 1000) {
-      return { apps: appsCache.data, cached: true };
-    }
-    const apps = await currentAdapter.listInstalledApps();
-    appsCache = { at: now, data: apps };
-    return { apps, cached: false };
+    const { apps, cached } = await open.listInstalledAppsWithMeta(req.query.refresh === '1');
+    return { apps, cached };
   });
 
   // 拖拽排序持久化：一次提交「分组顺序 + 组内条目顺序」

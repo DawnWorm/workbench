@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { WorkbenchHit } from '@workbench/shared';
 import { useI18n } from '../../i18n';
@@ -61,6 +61,23 @@ export function SearchPanel({
 
   const fail = (e: unknown) => notify((e as Error)?.message ?? t('common.error'), 'error');
 
+  // 打开类动作去重 + 加载态：同一目标进行中不重复请求
+  const [pending, setPending] = useState<Set<string>>(new Set());
+  const pendingRef = useRef<Set<string>>(new Set());
+  const runWithPending = (key: string, fn: () => Promise<void>) => {
+    if (pendingRef.current.has(key)) return;
+    pendingRef.current.add(key);
+    setPending(new Set(pendingRef.current));
+    void fn()
+      .catch((e) =>
+        notify(t('search.openFailed', { message: (e as Error)?.message ?? t('common.error') }), 'error'),
+      )
+      .finally(() => {
+        pendingRef.current.delete(key);
+        setPending(new Set(pendingRef.current));
+      });
+  };
+
   const handlers: SearchResultHandlers = {
     onOpenWorkbench: (hit) => {
       navigate(`${ENTITY_ROUTE[hit.entity]}?focus=${encodeURIComponent(hit.id)}`);
@@ -81,13 +98,14 @@ export function SearchPanel({
         },
       });
     },
-    onOpenApp: (app) => void openInstalledApp(app).catch(fail),
-    onOpenFile: (file) => void openLocalFile(file.path).catch(fail),
-    onReveal: (path) => void revealLocalPath(path).catch(fail),
+    onOpenApp: (app) => runWithPending(`app:${app.appId}`, () => openInstalledApp(app)),
+    onOpenFile: (file) => runWithPending(`file:${file.path}`, () => openLocalFile(file.path)),
+    onReveal: (path) => runWithPending(`reveal:${path}`, () => revealLocalPath(path)),
     onOpenWith: (path) =>
-      void openWithOptions(path)
-        .then((options) => setOpenWith({ path, options }))
-        .catch(fail),
+      runWithPending(`openWith:${path}`, async () => {
+        const options = await openWithOptions(path);
+        setOpenWith({ path, options });
+      }),
     onCopyPath: (path) =>
       void copyText(path).catch(() => notify(t('search.copyFailed'), 'error')),
   };
@@ -242,7 +260,7 @@ export function SearchPanel({
           </div>
         </div>
       ) : (
-        <SearchResults hits={search.hits} local={search.local} handlers={handlers} />
+        <SearchResults hits={search.hits} local={search.local} handlers={handlers} pending={pending} />
       )}
 
       {openWith && (

@@ -13,6 +13,7 @@ import type {
   Notebook,
   Note,
   NoteColorKey,
+  NoteAssetKind,
   NoteExecConfig,
   NoteExecRunSummary,
   NoteExecRunDetail,
@@ -71,13 +72,18 @@ function parseExecConfig(raw: unknown): NoteExecConfig | undefined {
   }
 }
 
-/** 笔记图片登记行 */
+/** 笔记资源登记行（图片 / 附件） */
 export interface NoteAsset {
   id: string;
   noteId: string;
+  /** 落盘名（恒 ASCII） */
   filename: string;
+  /** 原始文件名（可含非 ASCII；空值回退 filename） */
+  originalName: string;
   mime: string;
   size: number;
+  /** 资源类别（图片 / 通用附件） */
+  kind: NoteAssetKind;
   createdAt: number;
 }
 
@@ -359,6 +365,9 @@ export class Store {
     // 内置攻略笔记：notebooks / notes 增加 builtin_key（幂等种子与用户改动保护）
     this.addColumnIfMissing('notebooks', 'builtin_key', 'TEXT');
     this.addColumnIfMissing('notes', 'builtin_key', 'TEXT');
+    // 资源通用化：原始文件名与类别（旧库回退 filename / image）
+    this.addColumnIfMissing('note_assets', 'original_name', 'TEXT');
+    this.addColumnIfMissing('note_assets', 'kind', "TEXT NOT NULL DEFAULT 'image'");
   }
 
   /** 幂等地补列：SQLite 无 ADD COLUMN IF NOT EXISTS，先查 pragma */
@@ -1606,15 +1615,17 @@ export class Store {
   createAsset(a: NoteAsset): void {
     this.db
       .prepare(
-        `INSERT INTO note_assets (id, note_id, filename, mime, size, created_at)
-         VALUES (@id, @note_id, @filename, @mime, @size, @created_at)`,
+        `INSERT INTO note_assets (id, note_id, filename, original_name, mime, size, kind, created_at)
+         VALUES (@id, @note_id, @filename, @original_name, @mime, @size, @kind, @created_at)`,
       )
       .run({
         id: a.id,
         note_id: a.noteId,
         filename: a.filename,
+        original_name: a.originalName,
         mime: a.mime,
         size: a.size,
+        kind: a.kind,
         created_at: a.createdAt,
       });
   }
@@ -1647,12 +1658,16 @@ export class Store {
   }
 
   private rowToAsset(r: Record<string, unknown>): NoteAsset {
+    const filename = r.filename as string;
+    const rawKind = r.kind as string | null | undefined;
     return {
       id: r.id as string,
       noteId: r.note_id as string,
-      filename: r.filename as string,
+      filename,
+      originalName: (r.original_name as string | null | undefined) || filename,
       mime: r.mime as string,
       size: r.size as number,
+      kind: rawKind === 'attachment' ? 'attachment' : 'image',
       createdAt: r.created_at as number,
     };
   }

@@ -107,6 +107,34 @@ function main(): void {
     const r2 = service.importMeta({ ...pkg, notes: [{ ...pkg.notes[0], id: 'batch-1' }] });
     assert.notEqual(r1.noteIdMap['batch-1'], r2.noteIdMap['batch-1']);
 
+    // 导出：资源条目带 originalName / kind；未登记资源按 filename + image 回退
+    const exportNote = service.create({ name: '导出笔记', body: '' });
+    const img = assets.save({ filename: '中文图.png', mime: 'image/png', dataBase64: PNG_BASE64 });
+    service.addAsset(exportNote.id, img);
+    const att = assets.save({
+      filename: '说明.txt',
+      mime: 'text/plain',
+      dataBase64: Buffer.from('hi').toString('base64'),
+    });
+    service.addAsset(exportNote.id, att);
+    // 未登记资源：直接落盘，模拟旧数据/外部放入
+    const orphanName = 'orphan.png';
+    fs.writeFileSync(path.join(notesRoot, 'assets', orphanName), Buffer.from(PNG_BASE64, 'base64'));
+    service.update(exportNote.id, {
+      body: `![图](assets/${img.filename}) [附件](assets/${att.filename}) ![旧](assets/${orphanName})`,
+    });
+    const exported = service.export([exportNote.id]);
+    assert.equal(exported.missingAssets.length, 0);
+    const imgEntry = exported.payload.assets.find((a) => a.filename === img.filename);
+    const attEntry = exported.payload.assets.find((a) => a.filename === att.filename);
+    const orphanEntry = exported.payload.assets.find((a) => a.filename === orphanName);
+    assert.equal(imgEntry?.originalName, '中文图.png');
+    assert.equal(imgEntry?.kind, 'image');
+    assert.equal(attEntry?.originalName, '说明.txt');
+    assert.equal(attEntry?.kind, 'attachment');
+    assert.equal(orphanEntry?.originalName, orphanName, '未登记资源原名回退 filename');
+    assert.equal(orphanEntry?.kind, 'image', '未登记资源类别回退 image');
+
     console.log('note.service.test: OK');
   } finally {
     store.close();

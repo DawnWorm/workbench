@@ -18,7 +18,12 @@ export type NoteEditorAction =
   | 'table'
   | 'link'
   | 'divider'
-  | 'codeblock';
+  | 'codeblock'
+  | 'math'
+  | 'mathblock'
+  | 'sup'
+  | 'sub'
+  | 'comb';
 
 export interface TextSelection {
   start: number;
@@ -138,6 +143,34 @@ function codeBlock(text: string, sel: TextSelection): EditResult {
   };
 }
 
+/** 块级公式：选区内容作为公式体，光标选中公式体便于直接改写 */
+function mathBlock(text: string, sel: TextSelection): EditResult {
+  const { start, end } = normalize(sel);
+  const body = text.slice(start, end) || 'E = mc^2';
+  const block = `$$\n${body}\n$$`;
+  const res = insertBlock(text, sel, block);
+  const bodyStart = res.selection.start - block.length + 3;
+  return { text: res.text, selection: { start: bodyStart, end: bodyStart + body.length } };
+}
+
+/** 上标 / 下标：包成 `$底数^{}` / `$底数_{}`，光标落在花括号内 */
+function scriptWrap(text: string, sel: TextSelection, mark: '^' | '_'): EditResult {
+  const { start, end } = normalize(sel);
+  const base = text.slice(start, end) || 'x';
+  const snippet = `$${base}${mark}{}`;
+  const next = text.slice(0, start) + snippet + text.slice(end);
+  const caret = start + base.length + 3;
+  return { text: next, selection: { start: caret, end: caret } };
+}
+
+/** 排列组合：插入 `$A_{n}^{m}$` 并选中下标 n，便于直接替换 */
+function combination(text: string, sel: TextSelection): EditResult {
+  const { start, end } = normalize(sel);
+  const snippet = '$A_{n}^{m}$';
+  const next = text.slice(0, start) + snippet + text.slice(end);
+  return { text: next, selection: { start: start + 4, end: start + 5 } };
+}
+
 /** 快捷工具栏动作：返回变换后的正文与选区 */
 export function applyEditorAction(text: string, sel: TextSelection, action: NoteEditorAction): EditResult {
   switch (action) {
@@ -171,6 +204,16 @@ export function applyEditorAction(text: string, sel: TextSelection, action: Note
       return insertBlock(text, sel, '---');
     case 'codeblock':
       return codeBlock(text, sel);
+    case 'math':
+      return wrap(text, sel, '$', '$', 'x^2');
+    case 'mathblock':
+      return mathBlock(text, sel);
+    case 'sup':
+      return scriptWrap(text, sel, '^');
+    case 'sub':
+      return scriptWrap(text, sel, '_');
+    case 'comb':
+      return combination(text, sel);
     default:
       return { text, selection: sel };
   }

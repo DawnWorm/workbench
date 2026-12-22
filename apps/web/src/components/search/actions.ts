@@ -11,15 +11,16 @@ export interface ActionContext {
 }
 
 export async function openLocalFile(path: string): Promise<void> {
-  await api.post('/api/search/files/open', { path });
+  // 打开类交互不重试：避免 5xx 时重复拉起应用
+  await api.post('/api/search/files/open', { path }, { noRetry: true });
 }
 
 export async function revealLocalPath(path: string): Promise<void> {
-  await api.post('/api/search/files/reveal', { path });
+  await api.post('/api/search/files/reveal', { path }, { noRetry: true });
 }
 
 export async function openInstalledApp(app: AppHit): Promise<void> {
-  await api.post('/api/search/apps/open', { appId: app.appId });
+  await api.post('/api/search/apps/open', { appId: app.appId }, { noRetry: true });
 }
 
 /**
@@ -79,12 +80,13 @@ export async function executeWorkbenchAction(hit: WorkbenchHit, ctx: ActionConte
 export async function openWithOptions(path: string): Promise<Array<{ id: string; label: string }>> {
   const res = await api.get<{ options: Array<{ id: string; label: string }> }>(
     `/api/search/files/open-with?path=${encodeURIComponent(path)}`,
+    { noRetry: true },
   );
   return res.options;
 }
 
 export async function chooseOpenWith(path: string, optionId: string): Promise<void> {
-  await api.post('/api/search/files/open-with', { path, optionId });
+  await api.post('/api/search/files/open-with', { path, optionId }, { noRetry: true });
 }
 
 export function copyText(text: string): Promise<void> {

@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid';
 import type {
   ExecLanguage,
   Note,
+  NoteAssetKind,
   NoteColorKey,
   NoteExecConfig,
   NoteExecConfigInput,
@@ -14,7 +15,7 @@ import type {
   Notebook,
   ToolRuntimeOverride,
 } from '@workbench/shared';
-import { NoteAssetService } from './note.asset.service.js';
+import { NoteAssetService, type NoteAssetSaved } from './note.asset.service.js';
 import { NoteFileService } from './note.file.service.js';
 import { NotebookService, normalizeNoteColor } from './notebook.service.js';
 import { searchNotes } from './note.search.service.js';
@@ -269,17 +270,28 @@ export class NoteService {
     this.store.reorderNotes(order);
   }
 
-  /** 登记上传的图片（资源行）；笔记不存在时 404 */
-  addAsset(noteId: string, asset: { filename: string; size: number; mime: string }): void {
+  /** 登记上传的资源（图片 / 附件）；笔记不存在时 404 */
+  addAsset(noteId: string, asset: NoteAssetSaved): void {
     if (!this.store.getNote(noteId)) throw new NotFoundError('sys:noteNotFound');
     this.store.createAsset({
       id: uuid(),
       noteId,
       filename: asset.filename,
+      originalName: asset.originalName || asset.filename,
       mime: asset.mime,
       size: asset.size,
+      kind: asset.kind,
       createdAt: Date.now(),
     });
+  }
+
+  /** 静态读取时反查登记信息（mime / 原名 / 类别）；未登记返回 undefined */
+  assetMeta(
+    filename: string,
+  ): { mime: string; originalName: string; kind: NoteAssetKind } | undefined {
+    const row = this.store.findAssetByFilename(filename);
+    if (!row) return undefined;
+    return { mime: row.mime, originalName: row.originalName, kind: row.kind };
   }
 
   /** 静态读取时反查登记 mime；未登记返回 undefined */
@@ -334,6 +346,8 @@ export class NoteService {
         mime: registered?.mime ?? mimeFromExt(filename),
         size: registered?.size ?? Buffer.from(dataBase64, 'base64').length,
         dataBase64,
+        originalName: registered?.originalName ?? filename,
+        kind: registered?.kind ?? 'image',
       });
     }
 

@@ -20,6 +20,7 @@ import type { SearchLogger } from '../search/logger.js';
 import type { IndexManager } from '../search/index/manager.js';
 import type { CapabilitiesService } from '../search/capabilities.service.js';
 import type { PlatformAdapter } from '../platform/adapter.js';
+import type { OpenService } from '../services/open.service.js';
 import { deriveIndexStatus } from '../search/index-status.js';
 import { isWithin, resolveAllowedPath } from '../search/paths.js';
 import { ValidationError } from '../errors.js';
@@ -43,6 +44,19 @@ function contentGateReason(search: SearchSettings | undefined, status: IndexStat
   }
   if (status.state === 'failed') return '索引异常，当前仅显示文件名命中';
   return '内容检索当前不可用，仅按文件名检索';
+}
+
+/** 路径校验 + path 阶段耗时记录（打开/显示/打开方式共用） */
+async function resolveWithTiming(open: OpenService, input: string, dirs: string[]): Promise<string> {
+  const started = Date.now();
+  try {
+    const target = await resolveAllowedPath(input, dirs);
+    open.emit({ phase: 'path', ms: Date.now() - started, result: 'ok' });
+    return target;
+  } catch (err) {
+    open.emit({ phase: 'path', ms: Date.now() - started, result: 'rejected' });
+    throw err;
+  }
 }
 
 /** 高级选项收窄校验：目录必须是默认目录或其子目录；类型必须是已启用类型 */
@@ -103,6 +117,8 @@ export function registerSearchRoutes(
     content?: ContentProviderLike;
     /** 平台能力检测（S10） */
     capabilities?: CapabilitiesService;
+    /** 打开服务（缓存候选 / 免全量枚举 / 启动即返回） */
+    open: OpenService;
   },
 ): void {
   const statusOf = () => (deps.indexManager ? deps.indexManager.getStatus() : deriveIndexStatus(deps.settings.get()));
@@ -221,6 +237,8 @@ export function registerSearchRoutes(
       if (requestedContent && !contentEnabled) {
         result.content = { enabled: false, reason: contentGateReason(settings.search, status) };
       }
+      // 登记已下发的应用：后续「打开应用」直接校验该集合，免全量枚举
+      deps.open.noteDeliveredApps(result.apps);
       const filesName = result.files.filter((f) => f.matchedBy === 'name').length;
       const filesContent = result.files.filter((f) => f.matchedBy === 'content').length;
       const ocr = result.files.filter((f) => f.matchedBy === 'ocr').length;
@@ -251,22 +269,22 @@ export function registerSearchRoutes(
 
   app.post<{ Body: { path?: string } }>('/api/search/files/open', async (req, reply) => {
     const dirs = deps.settings.get().search?.defaultDirs ?? [];
-    const target = await resolveAllowedPath(req.body?.path ?? '', dirs);
-    await deps.platform.openPath(target);
+    const target = await resolveWithTiming(deps.open, req.body?.path ?? '', dirs);
+    await deps.open.openPath(target);
     return reply.send({ ok: true });
   });
 
   app.post<{ Body: { path?: string } }>('/api/search/files/reveal', async (req, reply) => {
     const dirs = deps.settings.get().search?.defaultDirs ?? [];
-    const target = await resolveAllowedPath(req.body?.path ?? '', dirs);
+    const target = await resolveWithTiming(deps.open, req.body?.path ?? '', dirs);
     await deps.platform.revealInFolder(target);
     return reply.send({ ok: true });
   });
 
   app.get<{ Querystring: { path?: string } }>('/api/search/files/open-with', async (req, reply) => {
     const dirs = deps.settings.get().search?.defaultDirs ?? [];
-    const target = await resolveAllowedPath(req.query.path ?? '', dirs);
-    const options = await deps.platform.listOpenWithOptions(target);
+    const target = await resolveWithTiming(deps.open, req.query.path ?? '', dirs);
+    const options = await deps.open.listOpenWithOptions(target);
     return reply.send({
       options: options.map((o) => ({ id: o.command, label: o.label, command: o.command })),
     });
@@ -274,12 +292,12 @@ export function registerSearchRoutes(
 
   app.post<{ Body: { path?: string; optionId?: string } }>('/api/search/files/open-with', async (req, reply) => {
     const dirs = deps.settings.get().search?.defaultDirs ?? [];
-    const target = await resolveAllowedPath(req.body?.path ?? '', dirs);
+    const target = await resolveWithTiming(deps.open, req.body?.path ?? '', dirs);
     const optionId = req.body?.optionId ?? '';
     // 安全：回查候选集，只接受服务端下发过的命令，拒绝客户端自由 command（§11.2）
-    const options = await deps.platform.listOpenWithOptions(target);
+    const options = await deps.open.listOpenWithOptions(target);
     const picked = options.find((o) => o.command === optionId);
-    if (!picked) throw new ValidationError('打开方式不在候选列表中');
+    if (!picked) throw new ValidationError('sys:openWithNotInCandidates');
     // 目标路径可能含空格 / 引号 / 分号，走 shell 时必须整体转义（mac/linux 的候选是命令行）
     if (deps.platform.name === 'win') {
       await execFileP(picked.command, [target]);
@@ -292,9 +310,9 @@ export function registerSearchRoutes(
 
   app.post<{ Body: { appId?: string } }>('/api/search/apps/open', async (req, reply) => {
     const appId = req.body?.appId ?? '';
-    const apps = await deps.apps.list();
-    if (!apps.some((a) => a.appId === appId)) throw new ValidationError('应用不在已安装列表中');
-    await deps.platform.openApp(appId);
+    // 只接受此前下发给前端的 appId，避免打开未知/伪造应用（免全量枚举）
+    if (!deps.open.isKnownApp(appId)) throw new ValidationError('sys:appNotAllowed');
+    await deps.open.openApp(appId);
     return reply.send({ ok: true });
   });
 

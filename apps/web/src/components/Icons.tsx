@@ -135,6 +135,9 @@ export const IconFile = wrap(
     <path d="M14 2v6h6" />
   </>,
 );
+export const IconPaperclip = wrap(
+  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />,
+);
 export const IconCommand = wrap(
   <>
     <rect x="2" y="3" width="20" height="18" rx="2" />
@@ -284,6 +287,15 @@ export const IconDownload = wrap(
     <path d="M12 3v12" />
     <path d="m7 10 5 5 5-5" />
     <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </>,
+);
+
+/** 图片：插入图片按钮 */
+export const IconImage = wrap(
+  <>
+    <rect x="3" y="3" width="18" height="18" rx="2.5" />
+    <circle cx="8.5" cy="8.5" r="1.6" />
+    <path d="m21 15.5-4.6-4.6a2 2 0 0 0-2.8 0L4 20.5" />
   </>,
 );
 

@@ -10,7 +10,8 @@ import {
   type NoteTransferPackage,
 } from '@workbench/shared';
 import type { NoteService } from '../services/note.service.js';
-import type { NoteAssetService, NoteAssetInput } from '../services/note.asset.service.js';
+import type { NoteAssetInput } from '../services/note.asset.service.js';
+import { NoteAssetService } from '../services/note.asset.service.js';
 import type { NoteExecService } from '../services/note.exec.service.js';
 import type { NotebookService } from '../services/notebook.service.js';
 import type { BackupService } from '../services/backup.service.js';
@@ -18,6 +19,8 @@ import { NotFoundError, ValidationError } from '../errors.js';
 
 /** 上传 / 导入路由的请求体上限 */
 const BODY_LIMIT = 20 * 1024 * 1024;
+/** 资源上传请求体上限（50MB 附件经 base64 膨胀后约 70MB） */
+const ASSET_BODY_LIMIT = 70 * 1024 * 1024;
 
 /** 按扩展名兜底推断 mime */
 function mimeByExt(filename: string): string {
@@ -27,6 +30,16 @@ function mimeByExt(filename: string): string {
   if (lower.endsWith('.gif')) return 'image/gif';
   if (lower.endsWith('.webp')) return 'image/webp';
   return 'application/octet-stream';
+}
+
+/** 读取响应的 Content-Disposition：内联白名单用 inline，其余用 attachment 并还原原名 */
+function contentDisposition(originalName: string, mime: string): string {
+  const encoded = encodeURIComponent(originalName);
+  const dot = originalName.lastIndexOf('.');
+  const ext = dot > 0 ? originalName.slice(dot) : '';
+  const asciiFallback = /^[A-Za-z0-9._-]+$/.test(originalName) ? originalName : `download${ext}`;
+  const type = NoteAssetService.isInlineMime(mime) ? 'inline' : 'attachment';
+  return `${type}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function parseColor(raw: unknown): NoteColorKey | undefined {
@@ -65,13 +78,16 @@ export function registerNoteRoutes(
     return noteService.export(ids);
   });
 
-  // 静态图片读取（三级 mime 兜底 + nosniff）
+  // 静态资源读取（三级 mime 兜底 + nosniff + 内联/下载语义）
   app.get<{ Params: { filename: string } }>('/api/notes/assets/:filename', async (req, reply) => {
     const abs = noteAssetService.resolve(req.params.filename);
     if (!abs) return reply.status(404).send();
-    const mime = noteService.assetMime(req.params.filename) ?? mimeByExt(req.params.filename);
+    const meta = noteService.assetMeta(req.params.filename);
+    const mime = meta?.mime ?? mimeByExt(req.params.filename);
+    const originalName = meta?.originalName ?? req.params.filename;
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Length', statSync(abs).size);
+    reply.header('Content-Disposition', contentDisposition(originalName, mime));
     return reply.type(mime).send(createReadStream(abs));
   });
 
@@ -172,7 +188,7 @@ export function registerNoteRoutes(
 
   app.post<{ Params: { id: string }; Body: NoteAssetInput }>(
     '/api/notes/:id/assets',
-    { bodyLimit: BODY_LIMIT },
+    { bodyLimit: ASSET_BODY_LIMIT },
     async (req) => {
       const noteId = req.params.id;
       // 先确认笔记存在（404），再落盘与登记

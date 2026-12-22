@@ -36,12 +36,16 @@ export function SearchResults({
   hits,
   local,
   handlers,
+  pending,
 }: {
   hits: WorkbenchHit[];
   local: LocalResult;
   handlers: SearchResultHandlers;
+  /** 打开类动作进行中的键集合（file:<path> / app:<appId> / openWith:<path>） */
+  pending?: ReadonlySet<string>;
 }) {
   const { t } = useI18n();
+  const isPending = (key: string) => Boolean(pending?.has(key));
 
   return (
     <>
@@ -116,12 +120,22 @@ export function SearchResults({
                   {app.path && <span className="search-hit-desc">{app.path}</span>}
                 </span>
                 <span className="search-hit-actions">
-                  <button type="button" className="link-btn" onClick={() => handlers.onOpenApp(app)}>
-                    {t('common.open')}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={isPending(`app:${app.appId}`)}
+                    onClick={() => handlers.onOpenApp(app)}
+                  >
+                    {isPending(`app:${app.appId}`) ? t('search.opening') : t('common.open')}
                   </button>
                   {app.path && (
-                    <button type="button" className="link-btn" onClick={() => handlers.onReveal(app.path!)}>
-                      {t('search.reveal')}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={isPending(`reveal:${app.path}`)}
+                      onClick={() => handlers.onReveal(app.path!)}
+                    >
+                      {isPending(`reveal:${app.path}`) ? t('search.opening') : t('search.reveal')}
                     </button>
                   )}
                 </span>
@@ -158,15 +172,30 @@ export function SearchResults({
                   )}
                 </span>
                 <span className="search-hit-actions">
-                  <button type="button" className="link-btn" onClick={() => handlers.onOpenFile(file)}>
-                    {t('common.open')}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={isPending(`file:${file.path}`)}
+                    onClick={() => handlers.onOpenFile(file)}
+                  >
+                    {isPending(`file:${file.path}`) ? t('search.opening') : t('common.open')}
                   </button>
-                  <button type="button" className="link-btn" onClick={() => handlers.onReveal(file.path)}>
-                    {t('search.reveal')}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={isPending(`reveal:${file.path}`)}
+                    onClick={() => handlers.onReveal(file.path)}
+                  >
+                    {isPending(`reveal:${file.path}`) ? t('search.opening') : t('search.reveal')}
                   </button>
                   {file.kind === 'file' && (
-                    <button type="button" className="link-btn" onClick={() => handlers.onOpenWith(file.path)}>
-                      {t('search.openWith')}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={isPending(`openWith:${file.path}`)}
+                      onClick={() => handlers.onOpenWith(file.path)}
+                    >
+                      {isPending(`openWith:${file.path}`) ? t('search.opening') : t('search.openWith')}
                     </button>
                   )}
                   <button type="button" className="link-btn" onClick={() => handlers.onCopyPath(file.path)}>

@@ -1044,13 +1044,20 @@ export interface NoteSearchHit {
   score: number;
 }
 
-/** 导出/导入包 */
+/** 笔记资源类别：图片 / 通用附件 */
+export type NoteAssetKind = 'image' | 'attachment';
+
+/** 导出/导入包资源 */
 export interface NoteTransferAsset {
   filename: string;
   mime: string;
   size: number;
   /** base64（不含 data: 前缀） */
   dataBase64: string;
+  /** 原始文件名（可含非 ASCII）；缺省 = filename */
+  originalName?: string;
+  /** 资源类别；缺省 = image */
+  kind?: NoteAssetKind;
 }
 
 export interface NoteTransferPackage {

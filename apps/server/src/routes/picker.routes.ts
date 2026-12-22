@@ -18,11 +18,11 @@ export function registerPickerRoutes(
     return reply.send(result);
   });
 
-  // 配置期预检：列出可打开某文件的关联程序（用于「打开方式」选择）
+  // 配置期预检：列出可打开某文件的关联程序（用于「打开方式」选择；win 走缓存）
   app.post<{ Body: { path?: string } }>('/api/picker/open-with-options', async (req, reply) => {
     const path = req.body?.path?.trim();
     if (!path) throw new ValidationError('path 不能为空');
-    const options = await platform.listOpenWithOptions(path);
+    const options = await open.listOpenWithOptions(path);
     return reply.send({ options });
   });
 

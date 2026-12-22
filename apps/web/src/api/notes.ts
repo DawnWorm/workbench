@@ -4,6 +4,7 @@ import type {
   ExternalRecentFolder,
   ExternalWorkspaceFiles,
   Note,
+  NoteAssetKind,
   NoteColorKey,
   NoteExecConfig,
   NoteExecConfigInput,
@@ -24,11 +25,17 @@ import type {
 import { api } from './client';
 
 export interface NoteAssetUpload {
+  /** 原始文件名（可含非 ASCII） */
   filename: string;
+  /** 可空；空时服务端按扩展名兜底 */
   mime: string;
   dataBase64: string;
   /** 导入链路：按原文件名落盘 */
   preserveName?: boolean;
+  /** 导入链路透传原名 */
+  originalName?: string;
+  /** 前端预校验提示用；服务端重新判定，不信任该值 */
+  kind?: NoteAssetKind;
 }
 
 export interface NoteExportResult {
@@ -69,7 +76,13 @@ export const notesApi = {
   importNotes: (payload: NoteTransferPackage) =>
     api.post<NoteImportMetaResult>('/api/notes/import/meta', payload),
   uploadAsset: (noteId: string, input: NoteAssetUpload) =>
-    api.post<{ filename: string; size: number; mime: string }>(`/api/notes/${noteId}/assets`, input),
+    api.post<{
+      filename: string;
+      originalName: string;
+      size: number;
+      mime: string;
+      kind: NoteAssetKind;
+    }>(`/api/notes/${noteId}/assets`, input),
 
   // ---------- 可执行笔记 ----------
   startExec: (noteId: string, input: NoteExecStartInput) =>

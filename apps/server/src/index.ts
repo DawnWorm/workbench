@@ -25,6 +25,7 @@ import {
 import { PipelineScriptRunner } from './engine/pipeline.script.runner.js';
 import { sweepStaleInlineDirs } from './engine/inline.code.js';
 import { OpenService } from './services/open.service.js';
+import { OpenTimingLogger } from './services/open.timing.js';
 import { AgentService } from './services/agent.service.js';
 import { AgentSessionHistoryService } from './services/agent-session.service.js';
 import { AgentDetector } from './agents/detector.js';
@@ -182,7 +183,8 @@ async function main(): Promise<void> {
   const pipelineLogRoot = path.join(config.dataDir, 'logs', 'pipeline-runs');
   // 启动清理一次内联代码临时目录残留（RK-04）
   sweepStaleInlineDirs(inlineManifestPath);
-  const openService = new OpenService(platform);
+  const openTiming = new OpenTimingLogger(path.join(config.dataDir, 'logs', 'open'));
+  const openService = new OpenService(platform, { timing: (event) => openTiming.log(event) });
   const pipelineKinds = new PipelineStepKindRegistry();
   pipelineKinds.register(createScriptKindHandler());
   pipelineKinds.register(createOpenKindHandler());
@@ -295,7 +297,7 @@ async function main(): Promise<void> {
     moduleService,
     settingsService,
   });
-  registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService);
+  registerMiscRoutes(app, settingsService, searchProvider, moduleService, toolService, platform, pipelineService, openService);
   registerPickerRoutes(app, platform, openService);
   // 技能同步：把 workbench-skills 源目录按 CLI 映射表同步到目标技能目录
   const skillSync = new SkillSyncService({
@@ -313,6 +315,7 @@ async function main(): Promise<void> {
     indexManager: searchIndex,
     content: searchContent,
     capabilities: searchCapabilities,
+    open: openService,
   });
   registerAgentRoutes(app, agentService, agentHistory, store);
 

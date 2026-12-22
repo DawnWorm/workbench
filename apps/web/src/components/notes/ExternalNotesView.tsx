@@ -72,6 +72,8 @@ export function ExternalNotesView({ onClose, onConvertToNote }: ExternalNotesVie
   const [listCollapsed, setListCollapsed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** 系统目录选择框进行中（按钮文案「选择中…」） */
+  const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | undefined>(undefined);
   const [recent, setRecent] = useState<ExternalRecentFolder[]>([]);
@@ -128,18 +130,22 @@ export function ExternalNotesView({ onClose, onConvertToNote }: ExternalNotesVie
   );
 
   const openFolder = useCallback(async () => {
+    setPicking(true);
     try {
       const res = await api.pickPath<{ canceled: boolean; paths: string[] }>('folder');
       if (res.canceled || res.paths.length === 0) return;
       await openPath(res.paths[0]);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setPicking(false);
     }
   }, [openPath]);
 
   /** 已打开工作区后切换文件夹：有未保存修改先确认，关闭旧会话后直接打开新目录（open 会记入最近） */
   const switchFolder = useCallback(async () => {
     if (dirty && !window.confirm(t('externalNotes.dirtyConfirm'))) return;
+    setPicking(true);
     try {
       const res = await api.pickPath<{ canceled: boolean; paths: string[] }>('folder');
       if (res.canceled || res.paths.length === 0) return;
@@ -147,6 +153,8 @@ export function ExternalNotesView({ onClose, onConvertToNote }: ExternalNotesVie
       await openPath(res.paths[0]);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setPicking(false);
     }
   }, [dirty, session, openPath, t]);
 
@@ -381,9 +389,10 @@ export function ExternalNotesView({ onClose, onConvertToNote }: ExternalNotesVie
             className="btn secondary small"
             type="button"
             onClick={() => void switchFolder()}
+            disabled={picking}
             title={t('externalNotes.switchFolderHint')}
           >
-            {t('externalNotes.switchFolder')}
+            {picking ? t('externalNotes.choosing') : t('externalNotes.switchFolder')}
           </button>
         )}
         <div className="toolbar-spacer" />
@@ -437,8 +446,13 @@ export function ExternalNotesView({ onClose, onConvertToNote }: ExternalNotesVie
             </div>
             <h2>{t('externalNotes.openFolder')}</h2>
             <p className="external-start-desc">{t('externalNotes.openHint')}</p>
-            <button className="btn primary external-start-cta" type="button" onClick={() => void openFolder()}>
-              <IconFolder size={16} /> {t('externalNotes.chooseFolder')}
+            <button
+              className="btn primary external-start-cta"
+              type="button"
+              onClick={() => void openFolder()}
+              disabled={picking}
+            >
+              <IconFolder size={16} /> {picking ? t('externalNotes.choosing') : t('externalNotes.chooseFolder')}
             </button>
           </div>
           <div className="external-recent">

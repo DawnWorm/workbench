@@ -18,13 +18,15 @@ import { useI18n } from '../../i18n';
 import { notesApi } from '../../api/notes';
 import { ToggleRow } from '../ItemSettings';
 import {
+  IconChevronDown,
   IconClose,
+  IconPaperclip,
   IconPipelines,
   IconPlay,
   IconSearch,
   IconSettings,
   IconTools,
-  IconUpload,
+  IconImage,
 } from '../Icons';
 import { NoteColorPicker } from './NoteColorPicker';
 import { MarkdownBodyEditor, type MarkdownBodyEditorHandle } from './MarkdownBodyEditor';
@@ -43,6 +45,30 @@ import { NoteExecSettings } from './NoteExecSettings';
 
 const ALLOWED_IMAGE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** 附件体积上限（与服务端一致） */
+const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+/** 图片 mime → 扩展名（剪贴板图片无文件名时兜底命名） */
+const IMAGE_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+};
+/** 附件文件选择器 accept（与服务端白名单一致） */
+const ATTACHMENT_ACCEPT = [
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.pdf', '.rtf', '.odt', '.ods', '.odp',
+  '.txt', '.md', '.csv', '.tsv', '.log', '.json', '.yaml', '.yml',
+  '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz',
+  '.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma',
+  '.mp4', '.mov', '.avi', '.mkv', '.webm', '.wmv', '.flv',
+].join(',');
+
+/** 剪贴板图片可能没有文件名：兜底生成 pasted-<时间戳>.<扩展名> */
+function imageFilename(file: File): string {
+  const name = (file.name ?? '').trim();
+  if (name && /\.[A-Za-z0-9]+$/.test(name)) return name;
+  return `pasted-${Date.now()}${IMAGE_EXT[file.type] ?? '.png'}`;
+}
 
 export interface NoteDraftSource {
   name: string;
@@ -105,6 +131,16 @@ interface InsertEntry {
   id: string;
   name: string;
   description: string;
+  /** 分类名；空表示未分类 */
+  category?: string;
+}
+
+/** 插入面板拖拽的数据类型（一次可携带多个 `kind:id`） */
+const INSERT_DRAG_MIME = 'application/x-wb-note-insert';
+
+/** 勾选项键：`${kind}:${id}` */
+function insertKey(kind: 'tool' | 'pipeline', id: string): string {
+  return `${kind}:${id}`;
 }
 
 /**
@@ -151,10 +187,18 @@ export function NoteEditorView(props: NoteEditorViewProps) {
   const savedRef = useRef(false);
   const editorRef = useRef<MarkdownBodyEditorHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
 
-  // 插入工具 / 流水线：弹层 + 检索
-  const [insertKind, setInsertKind] = useState<'tool' | 'pipeline' | null>(null);
+  // 插入工具 / 流水线：分类分组 + 搜索 + 多选 + 拖拽到正文
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [insertTab, setInsertTab] = useState<'tool' | 'pipeline'>('tool');
   const [insertQuery, setInsertQuery] = useState('');
+  const [insertMulti, setInsertMulti] = useState(false);
+  /** 已勾选项（`kind:id`），保持勾选顺序，用于批量插入与拖拽 */
+  const [insertSel, setInsertSel] = useState<string[]>([]);
+  /** 分类折叠状态（默认展开） */
+  const [insertGroups, setInsertGroups] = useState<Record<string, boolean>>({});
+  const [insertDropActive, setInsertDropActive] = useState(false);
   const [tools, setTools] = useState<Tool[]>([]);
   const [pipelines, setPipelines] = useState<PipelineDef[]>([]);
   const [listsLoaded, setListsLoaded] = useState(false);
@@ -227,9 +271,9 @@ export function NoteEditorView(props: NoteEditorViewProps) {
     [effectiveBody, executable],
   );
 
-  // 打开插入弹层时按需加载工具与流水线列表
+  // 打开插入面板时按需加载工具与流水线列表
   useEffect(() => {
-    if (!insertKind || listsLoaded) return;
+    if (!insertOpen || listsLoaded) return;
     let alive = true;
     void (async () => {
       try {
@@ -248,7 +292,20 @@ export function NoteEditorView(props: NoteEditorViewProps) {
     return () => {
       alive = false;
     };
-  }, [insertKind, listsLoaded]);
+  }, [insertOpen, listsLoaded]);
+
+  /** 插图/附件前确保存在笔记（无 id 时先建占位，关闭未保存则回收） */
+  const ensureNoteId = async (): Promise<string> => {
+    const existing = note?.id ?? createdId;
+    if (existing) return existing;
+    const created = await notesApi.createNote({
+      name: name.trim() || t('notes.untitled'),
+      description,
+      body: '',
+    });
+    setCreatedId(created.id);
+    return created.id;
+  };
 
   const pickImage = async (file: File) => {
     setError(undefined);
@@ -261,25 +318,45 @@ export function NoteEditorView(props: NoteEditorViewProps) {
       return;
     }
     try {
-      let targetId = note?.id ?? createdId;
-      if (!targetId) {
-        const created = await notesApi.createNote({
-          name: name.trim() || t('notes.untitled'),
-          description,
-          body: '',
-        });
-        targetId = created.id;
-        setCreatedId(created.id);
-      }
+      const targetId = await ensureNoteId();
       const saved = await notesApi.uploadAsset(targetId, {
-        filename: file.name,
+        filename: imageFilename(file),
         mime: file.type,
         dataBase64: await fileToBase64(file),
       });
-      const ref = `![${file.name}](assets/${saved.filename})`;
+      const ref = `![${file.name || saved.originalName}](assets/${saved.filename})`;
       editorRef.current?.insertText(ref);
     } catch (e) {
       setError((e as Error).message);
+    }
+  };
+
+  /** 粘贴/多选图片：顺序上传，单张失败不影响其余 */
+  const pickImages = async (files: File[]) => {
+    for (const file of files) {
+      await pickImage(file);
+    }
+  };
+
+  /** 插入附件：上传后以 Markdown 链接引用，链接文字为原始文件名 */
+  const pickAttachments = async (files: File[]) => {
+    setError(undefined);
+    for (const file of files) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setError(t('notes.attachmentTooLarge'));
+        continue;
+      }
+      try {
+        const targetId = await ensureNoteId();
+        const saved = await notesApi.uploadAsset(targetId, {
+          filename: file.name,
+          mime: file.type || '',
+          dataBase64: await fileToBase64(file),
+        });
+        editorRef.current?.insertText(`[${saved.originalName}](assets/${saved.filename})`);
+      } catch (e) {
+        setError(t('notes.attachmentInsertFailed', { message: (e as Error).message }));
+      }
     }
   };
 
@@ -297,30 +374,89 @@ export function NoteEditorView(props: NoteEditorViewProps) {
     }
   };
 
-  const insertEntity = async (kind: 'tool' | 'pipeline', entry: InsertEntry) => {
-    setInsertKind(null);
+  /** 全部可选实体：把勾选键（kind:id）解析回条目 */
+  const allInsertEntries = useMemo(
+    () => [
+      ...tools.map((t) => ({
+        kind: 'tool' as const,
+        id: t.id,
+        name: t.name,
+        description: t.description,
+        category: t.category,
+      })),
+      ...pipelines.map((p) => ({
+        kind: 'pipeline' as const,
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        category: p.category,
+      })),
+    ],
+    [tools, pipelines],
+  );
+
+  const resolveInsertKeys = (keys: string[]) =>
+    keys
+      .map((key) => {
+        const sep = key.indexOf(':');
+        const kind = key.slice(0, sep) as 'tool' | 'pipeline';
+        const id = key.slice(sep + 1);
+        return allInsertEntries.find((entry) => entry.kind === kind && entry.id === id);
+      })
+      .filter((entry): entry is (typeof allInsertEntries)[number] => Boolean(entry));
+
+  /**
+   * 批量插入工具 / 流水线。
+   * 可执行笔记：先取全部步骤快照，再反向写入同一光标位，保证阅读顺序与勾选顺序一致。
+   */
+  const insertEntityBatch = async (
+    items: Array<{ kind: 'tool' | 'pipeline'; id: string; name: string; description: string }>,
+    atOffset?: number,
+  ) => {
+    if (items.length === 0) return;
+    setInsertOpen(false);
     setInsertQuery('');
+    setInsertSel([]);
     insertSearch.clear();
 
     // 可执行笔记：工具/流水线作为执行单元插入，并按实体快照物化可读正文
     if (executable) {
-      const offset = editorRef.current?.insertionOffset() ?? 0;
-      const steps = await entityStepTitles(kind, entry.id);
-      const unit: NoteExecUnit = {
-        id: `unit-${Date.now().toString(36)}`,
-        kind,
-        condition: { type: 'platform', value: 'any' },
-        entityId: entry.id,
-        entityName: entry.name,
-        line: 0,
-      };
-      const text = materializeEntityBody(entry.name, entry.description, steps);
-      const merged = editorRef.current?.mergeBody() ?? effectiveBody;
-      editorRef.current?.applyBody(upsertExecUnit(merged, unit, { any: text }, offset));
+      const offset = atOffset ?? editorRef.current?.insertionOffset() ?? 0;
+      const prepared: Array<{
+        kind: 'tool' | 'pipeline';
+        entry: (typeof items)[number];
+        text: string;
+      }> = [];
+      for (const item of items) {
+        const steps = await entityStepTitles(item.kind, item.id);
+        prepared.push({
+          kind: item.kind,
+          entry: item,
+          text: materializeEntityBody(item.name, item.description, steps),
+        });
+      }
+      // 倒序插入到同一偏移，保证正文阅读顺序与勾选顺序一致
+      let next = editorRef.current?.mergeBody() ?? effectiveBody;
+      for (let i = prepared.length - 1; i >= 0; i -= 1) {
+        const { kind, entry, text } = prepared[i];
+        const unit: NoteExecUnit = {
+          id: `unit-${Date.now().toString(36)}-${i}`,
+          kind,
+          condition: { type: 'platform', value: 'any' },
+          entityId: entry.id,
+          entityName: entry.name,
+          line: 0,
+        };
+        next = upsertExecUnit(next, unit, { any: text }, offset);
+      }
+      editorRef.current?.applyBody(next);
       return;
     }
 
-    editorRef.current?.insertEmbed(kind, entry.id, entry.name);
+    editorRef.current?.insertEmbeds(
+      items.map((item) => ({ kind: item.kind, id: item.id, name: item.name })),
+      atOffset,
+    );
   };
 
   /** 新建执行块（代码单元，默认 Python；条件默认通用） */
@@ -479,43 +615,223 @@ export function NoteEditorView(props: NoteEditorViewProps) {
         .map((r) => ({ id: r.id, name: r.name, description: r.description }));
     }
     if (kind === 'tool') {
-      return tools.map((x) => ({ id: x.id, name: x.name, description: x.description }));
+      return tools.map((x) => ({ id: x.id, name: x.name, description: x.description, category: x.category }));
     }
-    return pipelines.map((x) => ({ id: x.id, name: x.name, description: x.description }));
+    return pipelines.map((x) => ({
+      id: x.id,
+      name: x.name,
+      description: x.description,
+      category: x.category,
+    }));
   };
 
-  const renderInsertMenu = (kind: 'tool' | 'pipeline') => {
-    const entries = insertEntries(kind);
+  /** 按分类分组（未分类排最后） */
+  const groupInsertEntries = (list: InsertEntry[]): Array<[string, InsertEntry[]]> => {
+    const map = new Map<string, InsertEntry[]>();
+    for (const entry of list) {
+      const key = entry.category?.trim() ?? '';
+      const bucket = map.get(key) ?? [];
+      bucket.push(entry);
+      map.set(key, bucket);
+    }
+    return [...map.entries()].sort(([a], [b]) =>
+      a === '' ? 1 : b === '' ? -1 : a.localeCompare(b),
+    );
+  };
+
+  const toggleInsertKey = (key: string) =>
+    setInsertSel((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+
+  const toggleInsertGroup = (keys: string[], select: boolean) =>
+    setInsertSel((prev) => {
+      const next = new Set(prev);
+      for (const key of keys) {
+        if (select) next.add(key);
+        else next.delete(key);
+      }
+      return [...next];
+    });
+
+  const insertSelected = () => {
+    const items = resolveInsertKeys(insertSel);
+    if (items.length > 0) void insertEntityBatch(items);
+  };
+
+  const startInsertDrag = (e: React.DragEvent, keys: string[]) => {
+    e.dataTransfer.setData(INSERT_DRAG_MIME, JSON.stringify(keys));
+    e.dataTransfer.effectAllowed = 'copy';
+  };
+
+  /** 拖拽到正文：按落点偏移批量插入；落在面板 / 工具栏等非正文区域不插入 */
+  const handleInsertDrop = (e: React.DragEvent) => {
+    setInsertDropActive(false);
+    const raw = e.dataTransfer.getData(INSERT_DRAG_MIME);
+    if (!raw) return;
+    e.preventDefault();
+    const offset = editorRef.current?.offsetFromPoint(e.clientX, e.clientY) ?? null;
+    if (offset === null) return;
+    try {
+      const keys = JSON.parse(raw) as string[];
+      const items = resolveInsertKeys(keys);
+      if (items.length > 0) void insertEntityBatch(items, offset);
+    } catch {
+      /* 非法拖拽数据忽略 */
+    }
+  };
+
+  /** 插入面板：工具 / 流水线页签 + 搜索 + 分类折叠 + 多选 + 拖拽 */
+  const renderInsertPanel = () => {
+    const entries = insertEntries(insertTab);
+    const groups = groupInsertEntries(entries);
+    const emptyLabel = insertTab === 'tool' ? t('notes.insertEmptyTool') : t('notes.insertEmptyPipeline');
     return (
       <>
-        <div className="menu-backdrop" onClick={() => setInsertKind(null)} />
-        <div className="dropdown-menu note-insert-menu">
+        <div className="menu-backdrop" onClick={() => setInsertOpen(false)} />
+        <div
+          className="dropdown-menu note-insert-panel"
+          onDragOver={(e) => e.stopPropagation()}
+          onDrop={(e) => e.stopPropagation()}
+        >
+          <div className="note-insert-tabs" role="tablist">
+            <button
+              type="button"
+              className={`mode-btn ${insertTab === 'tool' ? 'active' : ''}`}
+              onClick={() => setInsertTab('tool')}
+            >
+              {t('notes.insertTabTools')}
+            </button>
+            <button
+              type="button"
+              className={`mode-btn ${insertTab === 'pipeline' ? 'active' : ''}`}
+              onClick={() => setInsertTab('pipeline')}
+            >
+              {t('notes.insertTabPipelines')}
+            </button>
+            <label className="note-insert-multi">
+              <input
+                type="checkbox"
+                checked={insertMulti}
+                onChange={(e) => {
+                  setInsertMulti(e.target.checked);
+                  if (!e.target.checked) setInsertSel([]);
+                }}
+              />
+              {t('notes.insertMulti')}
+            </label>
+          </div>
           <div className="note-insert-search">
             <IconSearch size={15} />
             <input
               autoFocus
               value={insertQuery}
-              placeholder={kind === 'tool' ? t('notes.insertSearchTool') : t('notes.insertSearchPipeline')}
+              placeholder={insertTab === 'tool' ? t('notes.insertSearchTool') : t('notes.insertSearchPipeline')}
               onChange={(e) => {
                 setInsertQuery(e.target.value);
                 insertSearch.search(e.target.value);
               }}
             />
           </div>
-          <div className="note-insert-list">
-            {entries.length === 0 ? (
-              <div className="field-hint">
-                {kind === 'tool' ? t('notes.insertEmptyTool') : t('notes.insertEmptyPipeline')}
-              </div>
+          <div className="note-insert-groups">
+            {groups.length === 0 ? (
+              <div className="field-hint">{emptyLabel}</div>
             ) : (
-              entries.map((entry) => (
-                <button key={entry.id} type="button" className="note-insert-item" onClick={() => void insertEntity(kind, entry)}>
-                  {kind === 'tool' ? <IconTools size={14} /> : <IconPipelines size={14} />}
-                  <span className="note-insert-name">{entry.name}</span>
-                  {entry.description && <span className="note-insert-desc">{entry.description}</span>}
-                </button>
-              ))
+              groups.map(([cat, list]) => {
+                const groupKey = `${insertTab}:${cat || '__none__'}`;
+                const open = insertGroups[groupKey] ?? true;
+                const keys = list.map((entry) => insertKey(insertTab, entry.id));
+                const allSelected = insertMulti && keys.length > 0 && keys.every((k) => insertSel.includes(k));
+                const someSelected =
+                  insertMulti && !allSelected && keys.some((k) => insertSel.includes(k));
+                return (
+                  <div className="tool-panel-group" key={groupKey}>
+                    <div className="tool-panel-group-head">
+                      {insertMulti && (
+                        <input
+                          type="checkbox"
+                          className="panel-check"
+                          checked={allSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someSelected;
+                          }}
+                          onChange={(e) => toggleInsertGroup(keys, e.target.checked)}
+                          aria-label={cat || t('item.uncategorized')}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="group-toggle"
+                        onClick={() =>
+                          setInsertGroups((prev) => ({ ...prev, [groupKey]: !open }))
+                        }
+                        aria-expanded={open}
+                      >
+                        <IconChevronDown size={14} className={`group-chevron ${open ? '' : 'collapsed'}`} />
+                        <span className="tool-panel-group-title">
+                          {cat || t('item.uncategorized')}
+                        </span>
+                      </button>
+                      <span className="note-insert-count">{list.length}</span>
+                    </div>
+                    {open &&
+                      list.map((entry) => {
+                        const key = insertKey(insertTab, entry.id);
+                        const checked = insertMulti && insertSel.includes(key);
+                        const dragKeys = insertMulti && checked && insertSel.length > 1 ? insertSel : [key];
+                        return (
+                          <div
+                            key={key}
+                            className={`tool-panel-item ${checked ? 'selected' : ''}`}
+                            draggable
+                            onDragStart={(e) => startInsertDrag(e, dragKeys)}
+                            onClick={
+                              insertMulti
+                                ? () => toggleInsertKey(key)
+                                : () =>
+                                    void insertEntityBatch([
+                                      {
+                                        kind: insertTab,
+                                        id: entry.id,
+                                        name: entry.name,
+                                        description: entry.description,
+                                      },
+                                    ])
+                            }
+                            title={entry.name}
+                          >
+                            {insertMulti && (
+                              <input
+                                type="checkbox"
+                                className="panel-check"
+                                checked={checked}
+                                onChange={() => toggleInsertKey(key)}
+                                onClick={(e) => e.stopPropagation()}
+                                aria-label={entry.name}
+                              />
+                            )}
+                            {insertTab === 'tool' ? <IconTools size={14} /> : <IconPipelines size={14} />}
+                            <span>{entry.name}</span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                );
+              })
             )}
+          </div>
+          <div className="note-insert-foot">
+            <span className="field-hint">
+              {insertMulti
+                ? t('notes.insertSelectedCount', { count: String(insertSel.length) })
+                : t('notes.insertDragHint')}
+            </span>
+            <button
+              type="button"
+              className="btn primary small"
+              disabled={!insertMulti || insertSel.length === 0}
+              onClick={insertSelected}
+            >
+              {t('notes.insertSelected')}
+            </button>
           </div>
         </div>
       </>
@@ -533,7 +849,7 @@ export function NoteEditorView(props: NoteEditorViewProps) {
           title={t('notes.mdTool.image')}
           onClick={() => fileInputRef.current?.click()}
         >
-          <IconUpload size={14} />
+          <IconImage size={14} />
         </button>
         <input
           ref={fileInputRef}
@@ -546,40 +862,47 @@ export function NoteEditorView(props: NoteEditorViewProps) {
             if (file) void pickImage(file);
           }}
         />
+        <button
+          type="button"
+          className="note-md-btn"
+          title={t('notes.insertAttachment')}
+          aria-label={t('notes.insertAttachment')}
+          onClick={() => attachmentInputRef.current?.click()}
+        >
+          <IconPaperclip size={14} />
+        </button>
+        <input
+          ref={attachmentInputRef}
+          type="file"
+          multiple
+          accept={ATTACHMENT_ACCEPT}
+          hidden
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.currentTarget.value = '';
+            if (files.length > 0) void pickAttachments(files);
+          }}
+        />
       </div>
       <span className="note-md-sep" />
       <div className="note-md-group">
         <div className="menu-anchor">
           <button
             type="button"
-            className={`note-md-btn ${insertKind === 'tool' ? 'active' : ''}`}
-            title={t('notes.insertTool')}
-            aria-label={t('notes.insertTool')}
+            className={`note-md-btn ${insertOpen ? 'active' : ''}`}
+            title={t('notes.insertPanel')}
+            aria-label={t('notes.insertPanel')}
             onClick={() => {
-              setInsertKind(insertKind === 'tool' ? null : 'tool');
-              setInsertQuery('');
-              insertSearch.clear();
+              setInsertOpen(!insertOpen);
+              if (!insertOpen) {
+                setInsertQuery('');
+                insertSearch.clear();
+              }
             }}
           >
             <IconTools size={14} />
           </button>
-          {insertKind === 'tool' && renderInsertMenu('tool')}
-        </div>
-        <div className="menu-anchor">
-          <button
-            type="button"
-            className={`note-md-btn ${insertKind === 'pipeline' ? 'active' : ''}`}
-            title={t('notes.insertPipeline')}
-            aria-label={t('notes.insertPipeline')}
-            onClick={() => {
-              setInsertKind(insertKind === 'pipeline' ? null : 'pipeline');
-              setInsertQuery('');
-              insertSearch.clear();
-            }}
-          >
-            <IconPipelines size={14} />
-          </button>
-          {insertKind === 'pipeline' && renderInsertMenu('pipeline')}
+          {insertOpen && renderInsertPanel()}
         </div>
       </div>
       {executable && (
@@ -719,16 +1042,34 @@ export function NoteEditorView(props: NoteEditorViewProps) {
         </div>
       </div>
 
-      {/* 正文编辑区（三模式 + 工具栏 + 预览，由公共组件承载） */}
-      <MarkdownBodyEditor
-        ref={editorRef}
-        initialBody={initialBody}
-        onBodyChange={setEffectiveBody}
-        resolveUrl={resolveNoteAssetUrl}
-        editableEmbeds
-        toolbarExtra={toolbarExtra}
-        beforeContent={execBar}
-      />
+      {/* 正文编辑区（三模式 + 工具栏 + 预览，由公共组件承载）；支持把插入面板的勾选项拖拽到这里 */}
+      <div
+        className={`note-editor-dropzone ${insertDropActive ? 'drag-over' : ''}`}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes(INSERT_DRAG_MIME)) return;
+          // 仅正文文本区接受拖放：拖回工具/流水线列表或工具栏时不插入
+          if (!editorRef.current?.isBodyPoint(e.clientX, e.clientY)) {
+            setInsertDropActive(false);
+            return;
+          }
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setInsertDropActive(true);
+        }}
+        onDragLeave={() => setInsertDropActive(false)}
+        onDrop={handleInsertDrop}
+      >
+        <MarkdownBodyEditor
+          ref={editorRef}
+          initialBody={initialBody}
+          onBodyChange={setEffectiveBody}
+          resolveUrl={resolveNoteAssetUrl}
+          editableEmbeds
+          toolbarExtra={toolbarExtra}
+          beforeContent={execBar}
+          onPasteImages={pickImages}
+        />
+      </div>
 
       {execUnitEdit && (
         <ExecUnitEditor

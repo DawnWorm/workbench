@@ -613,7 +613,7 @@ export function SearchSettingsTab() {
         </div>
       )}
 
-      <div className="settings-actions settings-actions-sticky">
+      <div className="settings-actions settings-actions-footer">
         {msg && <span className="field-hint">{msg}</span>}
         <button type="button" className="btn" onClick={() => void save()} disabled={saving}>
           {saving ? t('common.saving') : t('common.save')}

@@ -103,8 +103,32 @@ public static class ModernFolderPicker
 export class WinAdapter implements PlatformAdapter {
   readonly name = 'win' as const;
 
+  /** detached 启动：spawn 成功即返回，不等待目标应用退出 */
+  private spawnDetached(command: string, args: string[], shell = false): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell,
+      });
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+      child.once('error', reject);
+    });
+  }
+
+  /** 去掉尾部多余分隔符（`C:\` 根保留） */
+  private normalizeWinPath(target: string): string {
+    if (/^[A-Za-z]:[\\/]$/.test(target)) return target;
+    return target.replace(/[\\/]+$/, '');
+  }
+
   async openPath(path: string): Promise<void> {
-    await execFileP('cmd', ['/c', 'start', '', path]);
+    // explorer 按系统关联打开文件/文件夹；参数数组直接传递，规避 cmd 对 & % 尾部反斜杠的二次解析
+    await this.spawnDetached('explorer.exe', [this.normalizeWinPath(path)]);
   }
 
   async revealInFolder(path: string): Promise<void> {
@@ -128,8 +152,12 @@ export class WinAdapter implements PlatformAdapter {
   }
 
   async openApp(appId: string): Promise<void> {
-    // appId 为 exe 路径或已注册应用名
-    await execFileP('cmd', ['/c', 'start', '', appId]);
+    // appId 为 exe 路径时直接启动；否则交给 cmd start 解析已注册应用名
+    if (/\.exe$/i.test(appId)) {
+      await this.spawnDetached(appId, []);
+      return;
+    }
+    await this.spawnDetached('cmd', ['/c', 'start', '', appId]);
   }
 
   async resolveAppIcon(appId: string): Promise<string | undefined> {

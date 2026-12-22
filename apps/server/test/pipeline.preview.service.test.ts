@@ -46,6 +46,7 @@ async function main(): Promise<void> {
         return { ok: true, message: 'sys:opened' };
       },
       listOpenWithOptions: async () => [],
+      peekOpenWithOptions: () => undefined,
       listInstalledApps: async () => [{ appId: 'app-1', name: 'App' }],
       openApp: async () => ({ ok: true, message: 'sys:opened' }),
       openUrl: async () => ({ ok: true, message: 'sys:opened' }),
@@ -70,7 +71,8 @@ async function main(): Promise<void> {
     assert.equal(s.scripts[0].status, 'skipped');
   }
   assert.equal(result.steps[0].scripts[0].error, 'sys:previewPathOk');
-  assert.equal(result.steps[1].scripts[0].error, 'sys:previewNoOpenWith');
+  // 候选缓存未命中时不再同步枚举，按路径可用处理（避免预览触发 PowerShell 扫描）
+  assert.equal(result.steps[1].scripts[0].error, 'sys:previewPathOk');
   assert.equal(result.steps[2].scripts[0].error, 'sys:previewAppOk');
   assert.match(result.steps[3].scripts[0].error ?? '', /sys:previewAppMissing/);
   assert.equal(result.steps[4].scripts[0].error, 'sys:previewUrlOk');

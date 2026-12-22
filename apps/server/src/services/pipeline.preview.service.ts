@@ -192,14 +192,12 @@ export class PipelinePreviewService {
       if (cfg.target === 'file') {
         const openWith = typeof cfg.openWith === 'string' ? cfg.openWith.trim() : '';
         if (openWith) return 'sys:previewOpenWithConfigured';
-        try {
-          const options = await this.deps.open.listOpenWithOptions(path);
-          return options.length > 0
-            ? `sys:previewOpenWithAvailable:${JSON.stringify({ p1: String(options.length) })}`
-            : 'sys:previewNoOpenWith';
-        } catch {
-          return 'sys:previewPathOk';
-        }
+        // 只读候选缓存：未命中不做同步枚举，避免预览触发 PowerShell 扫描
+        const options = this.deps.open.peekOpenWithOptions(path);
+        if (options === undefined) return 'sys:previewPathOk';
+        return options.length > 0
+          ? `sys:previewOpenWithAvailable:${JSON.stringify({ p1: String(options.length) })}`
+          : 'sys:previewNoOpenWith';
       }
       return 'sys:previewPathOk';
     }

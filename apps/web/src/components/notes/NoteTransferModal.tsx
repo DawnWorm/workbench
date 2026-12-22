@@ -218,6 +218,8 @@ export function NoteTransferModal({
           mime: job.asset.mime,
           dataBase64: job.asset.dataBase64,
           preserveName: true,
+          originalName: job.asset.originalName ?? job.asset.filename,
+          kind: job.asset.kind ?? 'image',
         });
       } catch {
         failed.push(job);
