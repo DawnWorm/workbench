@@ -19,6 +19,15 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
+# Windows 中文版默认 ANSI 代码页是 GBK：脚本被管道 / 工具捕获执行时，stdout 编码跟随 locale，
+# 含中文的 JSON 会被写成 GBK 字节，消费端按 UTF-8 解码即乱码（交互式终端反而正常，容易漏测）。
+# 这里在导入时统一强制 UTF-8，所有引用本模块的技能脚本自动生效（Python >= 3.7）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+
 BASE_URL = os.environ.get("WB_API_BASE", "http://127.0.0.1:8787").rstrip("/")
 
 

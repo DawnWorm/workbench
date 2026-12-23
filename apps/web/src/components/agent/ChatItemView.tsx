@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { ChatItem } from '../../agent/chatModel';
 import { useI18n } from '../../i18n';
 import { TypewriterMarkdown } from './TypewriterMarkdown';
@@ -6,7 +7,7 @@ import { CommandLogBlock, FileChangeBlock, ToolCallBlock } from './ToolBlocks';
 import { LogBlock, RawBlock, SubagentBlock, ThinkingBlock, TodoBlock, UsageFooter } from './MetaBlocks';
 
 /** 按块类型分发渲染；新增块类型只改这里，不影响数据层 */
-export function ChatItemView({ item }: { item: ChatItem }) {
+export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatItem }) {
   const { t } = useI18n();
   switch (item.kind) {
     case 'pending':
@@ -83,4 +84,4 @@ export function ChatItemView({ item }: { item: ChatItem }) {
     default:
       return null;
   }
-}
+});

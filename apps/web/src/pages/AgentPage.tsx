@@ -6,6 +6,9 @@ import type {
   AgentImageInput,
   AgentOptionsPayload,
   AgentSessionSummary,
+  AgentSkillSummary,
+  AgentSlashAction,
+  AgentSlashCommand,
   Settings,
 } from '@workbench/shared';
 import { agentsApi } from '../api/agents';
@@ -89,10 +92,25 @@ export function AgentPage() {
   const [picking, setPicking] = useState(false);
   const [input, setInput] = useState('');
   const [pendingImages, setPendingImages] = useState<AgentImageInput[]>([]);
+  /** 待发送图片的大图预览（点击缩略图打开） */
+  const [previewImage, setPreviewImage] = useState<AgentImageInput | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [bootError, setBootError] = useState('');
   /** 问题导航 hover 浮层：{ 文本, 屏幕坐标 }，脱离滚动容器避免被裁剪 */
   const [qnavTip, setQnavTip] = useState<{ text: string; x: number; y: number } | null>(null);
+  /** 斜杠命令菜单：Escape 关闭后需重新输入才再次弹出 */
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  /** @ 引用文件：当前光标所在的 @ 片段（start 为 @ 的位置） */
+  const [fileTrigger, setFileTrigger] = useState<{ start: number; query: string } | null>(null);
+  const [fileItems, setFileItems] = useState<string[]>([]);
+  const [fileIndex, setFileIndex] = useState(0);
+  const [fileLoading, setFileLoading] = useState(false);
+  /** /skills：当前智能体已同步的技能列表（二级选择） */
+  const [skillOpen, setSkillOpen] = useState(false);
+  const [skillItems, setSkillItems] = useState<AgentSkillSummary[]>([]);
+  const [skillIndex, setSkillIndex] = useState(0);
+  const [skillLoading, setSkillLoading] = useState(false);
 
   // 历史会话面板
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -106,11 +124,22 @@ export function AgentPage() {
   const isNearBottomRef = useRef(true);
   const runStartRef = useRef<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  /** 输入框 / 三个选择器：斜杠命令需要聚焦并唤出原生选择器 */
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const agentSelectRef = useRef<HTMLSelectElement | null>(null);
+  const modelSelectRef = useRef<HTMLSelectElement | null>(null);
+  const permissionSelectRef = useRef<HTMLSelectElement | null>(null);
+  /** 当前已加载的会话 id：避免异步返回的选项覆盖历史会话回填的模型 */
+  const sessionIdRef = useRef<string | undefined>(undefined);
 
   const firstAvailable = agents.find((a) => a.available);
-  const selectedId = (settings?.agent?.activeId ?? firstAvailable?.id ?? undefined) as
-    | AgentId
-    | undefined;
+  const availableAgents = agents.filter((a) => a.available);
+  const configuredId = settings?.agent?.activeId ?? undefined;
+  const selectedId = (
+    configuredId && agents.some((a) => a.id === configuredId && a.available)
+      ? configuredId
+      : firstAvailable?.id
+  ) as AgentId | undefined;
   const displayAgent = agents.find((a) => a.id === meta.agentId) ?? agents.find((a) => a.id === selectedId);
   const running = phase === 'running' || phase === 'connecting';
 
@@ -155,22 +184,24 @@ export function AgentPage() {
     [reset, reloadSettings],
   );
 
-  // 选中智能体变化 → 拉选项，并把默认值带到选择器
+  // 切换智能体 → 先清空旧选项（避免短暂显示上一个智能体的模型），再按该智能体拉取
   useEffect(() => {
     if (!selectedId) {
       setOptions(null);
       return;
     }
     let alive = true;
+    setOptions(null);
     agentsApi
       .options(selectedId)
       .then((payload) => {
         if (!alive) return;
         setOptions(payload);
         const per = settings?.agent?.perAgent?.[selectedId] ?? {};
-        setModel(per.model ?? '');
         setCustomModel(false);
-        setPermission(per.permissionMode ?? payload.permissions[0]?.id ?? '');
+        // 已加载历史会话时保留会话自身的模型，不被默认值覆盖
+        if (!sessionIdRef.current) setModel(per.model ?? '');
+        setPermission((prev) => prev || per.permissionMode || payload.permissions[0]?.id || '');
       })
       .catch(() => {
         if (alive) setOptions(null);
@@ -178,7 +209,29 @@ export function AgentPage() {
     return () => {
       alive = false;
     };
-  }, [selectedId, settings]);
+    // 只在切换智能体时重取；系统默认值变化由下面的 effect 回填
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  // 系统默认值变化（设置页保存 / 立即生效）：把模型与权限回填到选择器
+  useEffect(() => {
+    if (!selectedId) return;
+    const per = settings?.agent?.perAgent?.[selectedId] ?? {};
+    setModel(per.model ?? '');
+    setCustomModel(false);
+    setPermission(per.permissionMode ?? options?.permissions[0]?.id ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings]);
+
+  // 打开 / 新建会话后：把该会话实际使用的模型与权限回填到选择器
+  useEffect(() => {
+    sessionIdRef.current = meta.appSessionId;
+    if (!meta.appSessionId) return;
+    setModel(meta.model ?? '');
+    setCustomModel(false);
+    setPermission(meta.permissionMode ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta.appSessionId]);
 
   // 滚动跟随：只有用户贴在底部时才自动跟随；向上翻看时暂停，避免被强行拉回底部
   const scrollToBottom = useCallback((smooth = false) => {
@@ -203,26 +256,53 @@ export function AgentPage() {
   }, [items, scrollToBottom]);
 
   // 打字机渐进渲染会让内容持续增高（items 不变），贴底时才低频跟随；用户上翻时不打扰
+  // 仅在运行中启用：空闲时不再每 300ms 触发一次布局，避免长会话页面持续占用内存/CPU
   useEffect(() => {
+    if (!running) return;
     const timer = setInterval(() => {
       if (!isNearBottomRef.current) return;
       const el = listRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     }, 300);
     return () => clearInterval(timer);
-  }, []);
+  }, [running]);
+
+  /**
+   * 切换智能体：必须开启新会话（否则会拿旧 CLI 的会话 id 去续接，直接报错），
+   * 并把选择持久化到系统设置；模型 / 权限随后由 perAgent 默认值重新初始化。
+   */
+  const switchAgent = useCallback(
+    async (id: AgentId) => {
+      if (id === selectedId) return;
+      reset();
+      setPendingImages([]);
+      setPreviewImage(null);
+      setFileTrigger(null);
+      setHistoryOpen(false);
+      try {
+        const next = await agentsApi.saveAgentSettings({ activeId: id });
+        setSettings(next);
+        setCwd(next.agent?.defaultCwd || undefined);
+      } catch (err) {
+        setBootError((err as Error).message);
+      }
+    },
+    [selectedId, reset],
+  );
 
   const refreshSessions = useCallback(async () => {
     setLoadingSessions(true);
     try {
-      const res = await agentsApi.sessions();
+      // 历史会话按当前智能体切换：只列该智能体的会话，避免跨 CLI 续接
+      const res = await agentsApi.sessions(100, selectedId);
       setSessions(res.sessions);
     } catch {
       /* 列表拉取失败：面板显示空态 */
+      setSessions([]);
     } finally {
       setLoadingSessions(false);
     }
-  }, []);
+  }, [selectedId]);
 
   const toggleHistory = useCallback(() => {
     setHistoryOpen((open) => {
@@ -233,10 +313,20 @@ export function AgentPage() {
 
   const openSession = useCallback(
     async (item: AgentSessionSummary) => {
+      // 会话属于其他智能体：先切过去（同步智能体、模型选项与默认权限），再加载内容
+      if (item.agentId !== selectedId) {
+        await switchAgent(item.agentId as AgentId);
+      }
       const ok = await loadSession(item);
-      if (ok) setHistoryOpen(false);
+      if (ok) {
+        setHistoryOpen(false);
+        // 历史内容整体替换后强制贴底，避免停留在旧内容的滚动位置看起来像「没变」
+        isNearBottomRef.current = true;
+        setAtBottom(true);
+        requestAnimationFrame(() => scrollToBottom());
+      }
     },
-    [loadSession],
+    [loadSession, scrollToBottom, selectedId, switchAgent],
   );
 
   const startRename = useCallback((item: AgentSessionSummary) => {
@@ -299,6 +389,7 @@ export function AgentPage() {
     const images = pendingImages;
     setInput('');
     setPendingImages([]);
+    setFileTrigger(null);
     isNearBottomRef.current = true;
     void send({
       prompt: text || '请查看我发送的图片',
@@ -327,7 +418,254 @@ export function AgentPage() {
     setPendingImages((prev) => prev.filter((_, i) => i !== index));
   };
 
+  /** 聚焦并尽量唤出原生下拉（不支持的浏览器仅聚焦） */
+  const focusSelect = (el: HTMLSelectElement | null) => {
+    if (!el) return;
+    el.focus();
+    try {
+      (el as HTMLSelectElement & { showPicker?: () => void }).showPicker?.();
+    } catch {
+      /* 部分浏览器限制调用时机：保持聚焦即可 */
+    }
+  };
+
+  /** 解析光标前的 @ 片段；没有工作目录时无法解析相对路径，不弹层 */
+  const updateFileTrigger = (value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (!match || !cwd) {
+      setFileTrigger(null);
+      return;
+    }
+    setFileTrigger({ start: caret - match[1].length - 1, query: match[1] });
+    setFileIndex(0);
+  };
+
+  /** 选中文件：把 @片段 替换成 @相对路径 */
+  const applyFile = (rel: string | undefined) => {
+    const trigger = fileTrigger;
+    const el = textareaRef.current;
+    if (!trigger || !rel) return;
+    const caret = el?.selectionStart ?? input.length;
+    const next = `${input.slice(0, trigger.start)}@${rel} ${input.slice(caret)}`;
+    const pos = trigger.start + rel.length + 2;
+    setInput(next);
+    setFileTrigger(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(pos, pos);
+    });
+  };
+
+  // @ 引用文件：防抖查询工作目录下的文件（服务端带 30s 目录缓存）
+  useEffect(() => {
+    if (!fileTrigger || !cwd) {
+      setFileItems([]);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      setFileLoading(true);
+      agentsApi
+        .listFiles(cwd, fileTrigger.query)
+        .then((res) => {
+          if (alive) setFileItems(res.files);
+        })
+        .catch(() => {
+          if (alive) setFileItems([]);
+        })
+        .finally(() => {
+          if (alive) setFileLoading(false);
+        });
+    }, 160);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [fileTrigger, cwd]);
+
+  // 大图预览：Esc 关闭
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewImage]);
+
+  /** 复制最近一条回答（/copy） */
+  const copyLastAnswer = () => {
+    const last = [...items].reverse().find((it) => it.kind === 'message' && it.text.trim());
+    if (last && last.kind === 'message') {
+      void navigator.clipboard?.writeText(last.text).catch(() => {});
+    }
+  };
+
+  /** 插入 @ 触发文件引用（/mention） */
+  const insertAtSign = () => {
+    const next = `${input}${input && !input.endsWith(' ') ? ' ' : ''}@`;
+    setInput(next);
+    updateFileTrigger(next, next.length);
+    textareaRef.current?.focus();
+  };
+
+  /** 打开技能二级列表：读取当前智能体已同步的技能 */
+  const openSkills = () => {
+    if (!selectedId) return;
+    setSkillOpen(true);
+    setSkillLoading(true);
+    setSkillItems([]);
+    setSkillIndex(0);
+    agentsApi
+      .skills(selectedId, 'both')
+      .then((res) => setSkillItems(res.skills))
+      .catch(() => setSkillItems([]))
+      .finally(() => setSkillLoading(false));
+  };
+
+  /** 选中技能：把调用指令写进输入框（CLI 无头模式不执行斜杠命令，用自然语言触发技能） */
+  const applySkill = (skill: AgentSkillSummary | undefined) => {
+    if (!skill) return;
+    const prefix = input && !input.endsWith(' ') ? ' ' : '';
+    const next = `${input}${prefix}请使用技能「${skill.name}」完成任务：`;
+    setInput(next);
+    setSkillOpen(false);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      el?.focus();
+      el?.setSelectionRange(next.length, next.length);
+    });
+  };
+
+  const runSlashAction = (action: AgentSlashAction | undefined) => {
+    switch (action) {
+      case 'model':
+        focusSelect(modelSelectRef.current);
+        break;
+      case 'permission':
+        focusSelect(permissionSelectRef.current);
+        break;
+      case 'folder':
+        void pickFolder();
+        break;
+      case 'agent':
+        focusSelect(agentSelectRef.current);
+        break;
+      case 'new':
+        reset();
+        break;
+      case 'history':
+        toggleHistory();
+        break;
+      case 'copy':
+        copyLastAnswer();
+        break;
+      case 'stop':
+        cancel();
+        break;
+      case 'file':
+        insertAtSign();
+        break;
+      case 'skill':
+        openSkills();
+        break;
+      default:
+        break;
+    }
+  };
+
+  // 斜杠命令来自当前智能体的选项：各 CLI 支持范围不同，只列该智能体支持的
+  const slashCommands: AgentSlashCommand[] = options?.slashCommands ?? [];
+  const slashQuery = /^\/(\S*)$/.exec(input)?.[1]?.toLowerCase() ?? null;
+  const slashMatches =
+    slashQuery === null
+      ? []
+      : slashCommands.filter(
+          (cmd) =>
+            cmd.id.toLowerCase().includes(slashQuery) ||
+            cmd.description.toLowerCase().includes(slashQuery),
+        );
+  const slashOpen = !menuDismissed && slashQuery !== null && slashMatches.length > 0;
+  const fileOpen = fileTrigger !== null && Boolean(cwd);
+
+  const runSlash = (index: number) => {
+    const cmd = slashMatches[Math.min(index, slashMatches.length - 1)];
+    // 仅交互终端可用的命令不执行（保持菜单打开，避免误清空输入）
+    if (!cmd || cmd.kind !== 'action') return;
+    setInput('');
+    setSlashIndex(0);
+    setMenuDismissed(false);
+    runSlashAction(cmd.action);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (skillOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (skillItems.length) setSkillIndex((i) => (i + 1) % skillItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (skillItems.length) setSkillIndex((i) => (i - 1 + skillItems.length) % skillItems.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) || e.key === 'Tab') {
+        e.preventDefault();
+        if (skillItems.length) applySkill(skillItems[Math.min(skillIndex, skillItems.length - 1)]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSkillOpen(false);
+        return;
+      }
+    }
+    if (slashOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashMatches.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        runSlash(slashIndex);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+    }
+    if (fileOpen && fileItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFileIndex((i) => (i + 1) % fileItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFileIndex((i) => (i - 1 + fileItems.length) % fileItems.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) || e.key === 'Tab') {
+        e.preventDefault();
+        applyFile(fileItems[Math.min(fileIndex, fileItems.length - 1)]);
+        return;
+      }
+    }
+    if (e.key === 'Escape' && fileOpen) {
+      e.preventDefault();
+      setFileTrigger(null);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       onSend();
@@ -336,7 +674,10 @@ export function AgentPage() {
 
   const modelItems = options?.models.items ?? [{ id: '', label: t('agent.followDefault') }];
   const allowCustom = options?.models.allowCustom ?? false;
-  const modelValue = customModel ? '__custom__' : modelItems.some((m) => m.id === model) ? model : '';
+  const modelInList = modelItems.some((m) => m.id === model);
+  // 会话回填的模型可能不在当前列表里（自定义模型）：自动切到自定义输入框，避免显示与状态不一致
+  const showCustomModel = customModel || (Boolean(model) && !modelInList && allowCustom);
+  const modelValue = showCustomModel ? '__custom__' : modelInList ? model : '';
   const hasAgent = Boolean(firstAvailable);
 
   const agentNameOf = (id: string): string =>
@@ -457,11 +798,31 @@ export function AgentPage() {
 
       <div className="agent-compose">
         <div className="agent-compose-meta">
-          <span className="agent-agent-chip" title={displayAgent?.path}>
-            <span className={`agent-dot ${displayAgent?.available ? 'on' : ''}`} />
-            {displayAgent?.displayName ?? t('nav.agent')}
-            {displayAgent?.version ? ` v${displayAgent.version}` : ''}
-          </span>
+          {availableAgents.length > 0 ? (
+            <label className="agent-compose-field agent-select-field" title={displayAgent?.path}>
+              <span className={`agent-dot ${displayAgent?.available ? 'on' : ''}`} />
+              <select
+                ref={agentSelectRef}
+                value={selectedId ?? ''}
+                onChange={(e) => void switchAgent(e.target.value as AgentId)}
+                disabled={running}
+                title={t('agent.switchAgent')}
+                aria-label={t('agent.switchAgent')}
+              >
+                {availableAgents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.displayName}
+                    {a.version ? ` v${a.version}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="agent-agent-chip" title={displayAgent?.path}>
+              <span className={`agent-dot ${displayAgent?.available ? 'on' : ''}`} />
+              {displayAgent?.displayName ?? t('nav.agent')}
+            </span>
+          )}
 
           <button
             type="button"
@@ -493,6 +854,7 @@ export function AgentPage() {
           <label className="agent-compose-field">
             <span>{t('agent.modelLabel')}</span>
             <select
+              ref={modelSelectRef}
               value={modelValue}
               onChange={(e) => {
                 const v = e.target.value;
@@ -515,7 +877,7 @@ export function AgentPage() {
             </select>
           </label>
 
-          {customModel && (
+          {showCustomModel && (
             <input
               className="agent-compose-custom"
               placeholder={t('agent.customModelPlaceholder')}
@@ -527,6 +889,7 @@ export function AgentPage() {
           <label className="agent-compose-field">
             <span>{t('agent.permissionLabel')}</span>
             <select
+              ref={permissionSelectRef}
               value={permission}
               onChange={(e) => setPermission(e.target.value)}
               disabled={!options || !hasAgent}
@@ -573,7 +936,15 @@ export function AgentPage() {
           <div className="agent-pending-images">
             {pendingImages.map((img, i) => (
               <div className="agent-pending-image" key={i}>
-                <img src={img.dataUrl} alt={img.name} />
+                <button
+                  type="button"
+                  className="agent-pending-thumb"
+                  onClick={() => setPreviewImage(img)}
+                  title={t('agent.viewImage')}
+                  aria-label={t('agent.viewImage')}
+                >
+                  <img src={img.dataUrl} alt={img.name} />
+                </button>
                 <button
                   type="button"
                   className="agent-pending-remove"
@@ -591,11 +962,23 @@ export function AgentPage() {
         <div className="agent-compose-input">
           <AutoGrowTextarea
             className="agent-textarea"
+            textareaRef={textareaRef}
             value={input}
             minRows={1}
             maxHeight={200}
             placeholder={hasAgent ? t('agent.composerPlaceholder') : t('agent.composerNoAgent')}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setInput(value);
+              setMenuDismissed(false);
+              setSlashIndex(0);
+              setSkillOpen(false);
+              updateFileTrigger(value, e.target.selectionStart ?? value.length);
+            }}
+            onSelect={(e) =>
+              updateFileTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)
+            }
+            onBlur={() => setFileTrigger(null)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             disabled={!hasAgent}
@@ -623,6 +1006,101 @@ export function AgentPage() {
             </button>
           )}
         </div>
+
+        {/* 技能二级列表：/skills 选中后从这里挑选要调用的技能 */}
+        {skillOpen && (
+          <div className="agent-menu-pop" role="listbox" aria-label={t('agent.skills')}>
+            {skillLoading && <div className="agent-menu-empty">{t('common.loading')}</div>}
+            {!skillLoading && skillItems.length === 0 && (
+              <div className="agent-menu-empty">{t('agent.skillsEmpty')}</div>
+            )}
+            {skillItems.map((skill, i) => (
+              <button
+                key={skill.path}
+                type="button"
+                role="option"
+                aria-selected={i === skillIndex}
+                className={`agent-menu-item ${i === skillIndex ? 'active' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setSkillIndex(i)}
+                onClick={() => applySkill(skill)}
+                title={skill.path}
+              >
+                <span className="cmd">{skill.name}</span>
+                <span className="hint">{skill.description}</span>
+                <span className="tag">
+                  {skill.source === 'user' ? t('agent.skillUser') : t('agent.skillProject')}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 斜杠命令菜单：与 CLI 一致的 / 唤起体验 */}
+        {slashOpen && (
+          <div className="agent-menu-pop" role="listbox" aria-label={t('agent.commands')}>
+            {slashMatches.map((cmd, i) => (
+              <button
+                key={cmd.id}
+                type="button"
+                role="option"
+                aria-selected={i === slashIndex}
+                aria-disabled={cmd.kind !== 'action'}
+                disabled={cmd.kind !== 'action'}
+                className={`agent-menu-item ${i === slashIndex ? 'active' : ''} ${
+                  cmd.kind !== 'action' ? 'disabled' : ''
+                }`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setSlashIndex(i)}
+                onClick={() => runSlash(i)}
+                title={cmd.kind !== 'action' ? t('agent.cliOnly') : undefined}
+              >
+                <span className="cmd">/{cmd.id}</span>
+                <span className="hint">{cmd.description}</span>
+                {cmd.kind !== 'action' && <span className="tag">{t('agent.cliOnlyTag')}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* @ 引用文件：光标在 @ 片段时弹出工作目录文件列表 */}
+        {fileOpen && (
+          <div className="agent-menu-pop" role="listbox" aria-label={t('agent.fileRef')}>
+            {fileLoading && fileItems.length === 0 && (
+              <div className="agent-menu-empty">{t('agent.fileRefLoading')}</div>
+            )}
+            {!fileLoading && fileItems.length === 0 && (
+              <div className="agent-menu-empty">{t('agent.fileRefEmpty')}</div>
+            )}
+            {fileItems.map((file, i) => (
+              <button
+                key={file}
+                type="button"
+                role="option"
+                aria-selected={i === fileIndex}
+                className={`agent-menu-item ${i === fileIndex ? 'active' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setFileIndex(i)}
+                onClick={() => applyFile(file)}
+              >
+                <span className="cmd">{file.split('/').pop()}</span>
+                <span className="hint">{file}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 待发送图片大图预览：点击遮罩或按 Esc 关闭 */}
+        {previewImage && (
+          <div
+            className="chat-image-lightbox"
+            role="dialog"
+            aria-label={t('agent.imagePreview')}
+            onClick={() => setPreviewImage(null)}
+          >
+            <img src={previewImage.dataUrl} alt={previewImage.name} />
+          </div>
+        )}
 
         {/* 历史会话面板：锚在输入卡右上，向上展开 */}
         {historyOpen && (

@@ -25,6 +25,9 @@ export function registerMiscRoutes(
   // 检测本机用户主目录：由平台适配器实现，业务层不感知 OS 差异
   app.post('/api/runtime/home', async () => ({ path: await currentAdapter.homeDir() }));
 
+  // 宿主平台：执行单元在服务端运行，前端预览必须按同一平台选变体（浏览器没有 process.platform）
+  app.get('/api/runtime/platform', async () => ({ platform: currentAdapter.name }));
+
   // 导出 PDF 用的中文字体：优先返回本机可用的单字重 TTF（离线可用，避免外网依赖）
   app.get('/api/fonts/cjk', async (_req, reply) => {
     const candidates = [

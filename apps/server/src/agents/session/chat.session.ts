@@ -306,12 +306,23 @@ export class ChatSession extends EventEmitter {
     if (this.deadline) clearTimeout(this.deadline);
     if (this.killTimer) clearTimeout(this.killTimer);
 
+    const endedAt = Date.now();
+    // 本轮执行总时长：CLI 未上报（如 trae / codex）时用墙钟兜底，保证每轮都有「总时长」
+    const durationMs =
+      this.usage?.durationMs && this.usage.durationMs > 0
+        ? this.usage.durationMs
+        : endedAt - this.startedAt;
+    const usage: AgentUsage = this.usage
+      ? { ...this.usage, durationMs }
+      : { durationMs, source: 'partial' };
+    this.usage = usage;
+
     const payload: SessionEndPayload = {
       status,
-      usage: this.usage,
+      usage,
       counters: { ...this.counters },
       startedAt: this.startedAt,
-      endedAt: Date.now(),
+      endedAt,
       exitCode: this.child?.exitCode ?? null,
       error,
     };

@@ -64,6 +64,48 @@ function nextId(prefix: string): string {
 
 const PENDING_ID = 'pending-current';
 
+/** 单个文本字段上限：终端输出/工具结果超长时保留尾部，避免长会话内存无上限增长 */
+const MAX_OUTPUT_CHARS = 120_000;
+/** 工具入参里单个字符串上限（Write 类工具会带整份文件内容） */
+const MAX_INPUT_STRING = 20_000;
+/** 最多保留多少条带图片的消息（图片是 base64，单张可达数 MB） */
+const MAX_IMAGE_ITEMS = 6;
+
+function clipText(text: string, limit = MAX_OUTPUT_CHARS): string {
+  if (text.length <= limit) return text;
+  return `…（已截断，仅保留最后 ${limit} 字符）\n${text.slice(-limit)}`;
+}
+
+/** 递归裁剪工具入参里的大字符串，避免把整份文件内容常驻内存 */
+function clipInput(value: unknown, depth = 0): unknown {
+  if (depth > 6) return value;
+  if (typeof value === 'string') {
+    return value.length > MAX_INPUT_STRING
+      ? `${value.slice(0, MAX_INPUT_STRING)}…（已截断 ${value.length - MAX_INPUT_STRING} 字符）`
+      : value;
+  }
+  if (Array.isArray(value)) return value.slice(0, 200).map((item) => clipInput(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = clipInput(val, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 只保留最近 N 条带图消息的图片，其余剥离（base64 图片是主要的内存放大来源） */
+export function pruneImages(items: ChatItem[]): ChatItem[] {
+  const holders: number[] = [];
+  items.forEach((item, index) => {
+    if ((item.kind === 'user' || item.kind === 'tool') && item.images?.length) holders.push(index);
+  });
+  if (holders.length <= MAX_IMAGE_ITEMS) return items;
+  const drop = new Set(holders.slice(0, holders.length - MAX_IMAGE_ITEMS));
+  return items.map((item, index) => (drop.has(index) ? { ...item, images: undefined } : item));
+}
+
 /** 发送后插入等待指示；有 content 事件时移除 */
 export function pendingItem(): ChatItem {
   return { kind: 'pending', id: PENDING_ID, at: Date.now() };
@@ -177,7 +219,16 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
       ];
     }
 
-    case 'tool.call':
+    case 'tool.call': {
+      // CLI 可能对同一 id 重复下发（item.started + item.completed）：更新而不是追加，避免重复 key
+      const exists = base.some((item) => item.kind === 'tool' && item.id === event.id);
+      if (exists) {
+        return base.map((item) =>
+          item.kind === 'tool' && item.id === event.id
+            ? { ...item, name: event.name, toolKind: event.kind, input: event.input }
+            : item,
+        );
+      }
       return [
         ...base,
         {
@@ -185,19 +236,35 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
           id: event.id,
           name: event.name,
           toolKind: event.kind,
-          input: event.input,
+          input: clipInput(event.input),
           at,
         },
       ];
+    }
 
-    case 'tool.result':
-      return base.map((item) =>
+    case 'tool.result': {
+      const updated = base.map((item) =>
         item.kind === 'tool' && item.id === event.id
-          ? { ...item, ok: event.ok, output: event.output, images: event.images ?? item.images }
+          ? {
+              ...item,
+              ok: event.ok,
+              output: event.output === undefined ? item.output : clipText(event.output),
+              images: event.images ?? item.images,
+            }
           : item,
       );
+      return event.images?.length ? pruneImages(updated) : updated;
+    }
 
-    case 'command.started':
+    case 'command.started': {
+      const exists = base.some((item) => item.kind === 'command' && item.id === event.id);
+      if (exists) {
+        return base.map((item) =>
+          item.kind === 'command' && item.id === event.id
+            ? { ...item, command: event.command, running: true }
+            : item,
+        );
+      }
       return [
         ...base,
         {
@@ -209,11 +276,12 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
           at,
         },
       ];
+    }
 
     case 'command.output':
       return base.map((item) =>
         item.kind === 'command' && item.id === event.id
-          ? { ...item, output: `${item.output}${event.chunk}` }
+          ? { ...item, output: clipText(`${item.output}${event.chunk}`) }
           : item,
       );
 
@@ -224,11 +292,19 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
           : item,
       );
 
-    case 'file.change':
-      return [
-        ...base,
-        { kind: 'file', id: event.id, path: event.path, change: event.change, at },
-      ];
+    case 'file.change': {
+      // 同一路径只保留一条（CLI 会按 started/completed 重复上报同一改动）
+      const existing = base.find((item) => item.kind === 'file' && item.path === event.path);
+      if (existing && existing.kind === 'file') {
+        return base.map((item) =>
+          item.kind === 'file' && item.id === existing.id
+            ? { ...item, change: event.change, at }
+            : item,
+        );
+      }
+      // 用自增 id 而非 CLI 的 item 索引，避免不同改动撞 key
+      return [...base, { kind: 'file', id: nextId('file'), path: event.path, change: event.change, at }];
+    }
 
     case 'todo.updated': {
       const last = [...base].reverse().find((item) => item.kind === 'todo');
@@ -262,10 +338,18 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
     }
 
     case 'usage': {
-      const last = [...base].reverse().find((item) => item.kind === 'usage');
-      if (last) {
-        return base.map((item) =>
-          item.kind === 'usage' && item.id === last.id ? { ...item, usage: event.usage, at } : item,
+      // 每轮一个用量块：只更新「最后一条用户消息之后」的用量块，
+      // 否则多轮会互相覆盖，只剩第一轮位置上的一个块。
+      let lastUser = -1;
+      let lastUsage = -1;
+      for (let i = base.length - 1; i >= 0; i -= 1) {
+        if (lastUser < 0 && base[i].kind === 'user') lastUser = i;
+        if (lastUsage < 0 && base[i].kind === 'usage') lastUsage = i;
+        if (lastUser >= 0 && lastUsage >= 0) break;
+      }
+      if (lastUsage > lastUser) {
+        return base.map((item, index) =>
+          index === lastUsage && item.kind === 'usage' ? { ...item, usage: event.usage, at } : item,
         );
       }
       return [...base, { kind: 'usage', id: nextId('usage'), usage: event.usage, at }];

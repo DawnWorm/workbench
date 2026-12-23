@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentModelList, AgentModelOption } from '@workbench/shared';
+import type { AgentCapabilities, AgentModelList, AgentModelOption, AgentSlashCommand } from '@workbench/shared';
 import { CodexCompatibleProvider } from '../base/codex-compatible.base.js';
 import { runProbeCommand } from '../base/exec.resolver.js';
 import type { AgentPermissionDefinition, OptionsContext } from '../types.js';
@@ -47,6 +47,35 @@ export class CodexProvider extends CodexCompatibleProvider {
       description: '取消沙箱与审批，风险极高',
       args: ['-s', 'danger-full-access'],
     },
+  ];
+
+  /** Codex CLI 官方斜杠命令（交互终端能力；无头模式下仅通用动作可执行） */
+  readonly slashCommands: AgentSlashCommand[] = [
+    { id: 'model', kind: 'action', action: 'model', description: '选择模型与推理强度' },
+    { id: 'permissions', kind: 'action', action: 'permission', description: '设置免审批范围' },
+    { id: 'approvals', kind: 'action', action: 'permission', description: '设置免审批范围（/permissions 别名）' },
+    { id: 'new', kind: 'action', action: 'new', description: '开始新对话' },
+    { id: 'resume', kind: 'action', action: 'history', description: '恢复历史对话' },
+    { id: 'skills', kind: 'action', action: 'skill', description: '调用已同步到当前智能体的技能' },
+    { id: 'mention', kind: 'action', action: 'file', description: '引用一个文件作为上下文' },
+    { id: 'review', kind: 'cli-only', description: '评审当前工作区改动' },
+    { id: 'diff', kind: 'cli-only', description: '查看 git diff（含未跟踪文件）' },
+    { id: 'init', kind: 'cli-only', description: '生成 AGENTS.md 脚手架' },
+    { id: 'compact', kind: 'cli-only', description: '总结对话以释放上下文' },
+    { id: 'undo', kind: 'cli-only', description: '回滚最近一轮改动' },
+    { id: 'status', kind: 'cli-only', description: '查看会话配置与 token 用量' },
+    { id: 'mcp', kind: 'cli-only', description: '列出已配置的 MCP 工具' },
+    { id: 'plan', kind: 'cli-only', description: '切换到规划模式' },
+    { id: 'fork', kind: 'cli-only', description: '把当前对话分叉到新线程' },
+    { id: 'ps', kind: 'cli-only', description: '查看后台终端与输出' },
+    { id: 'personality', kind: 'cli-only', description: '设置回答风格' },
+    { id: 'experimental', kind: 'cli-only', description: '开关实验性功能' },
+    { id: 'statusline', kind: 'cli-only', description: '配置状态栏字段' },
+    { id: 'debug-config', kind: 'cli-only', description: '打印配置诊断信息' },
+    { id: 'feedback', kind: 'cli-only', description: '向维护者反馈日志' },
+    { id: 'logout', kind: 'cli-only', description: '退出登录' },
+    { id: 'quit', kind: 'cli-only', description: '退出 CLI' },
+    { id: 'help', kind: 'cli-only', description: '查看帮助与全部命令' },
   ];
 
   protected execArgs(): string[] {

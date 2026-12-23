@@ -14,6 +14,7 @@ type RawItem = Extract<ChatItem, { kind: 'raw' }>;
 export function ThinkingBlock({ item }: { item: ThinkingItem }) {
   const { t } = useI18n();
   const [now, setNow] = useState(() => Date.now());
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     if (!item.streaming) return;
@@ -31,15 +32,22 @@ export function ThinkingBlock({ item }: { item: ThinkingItem }) {
     : t('agent.block.thinkingTime', { value: `${seconds.toFixed(1)}s` });
 
   return (
-    <details className="agent-block agent-thinking">
+    <details
+      className="agent-block agent-thinking"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>
         {t('agent.block.thinking')}
         {item.streaming ? '…' : ''}
         <span className="agent-thinking-time">{timeLabel}</span>
       </summary>
-      <div className="agent-thinking-body">
-        <TypewriterMarkdown text={item.text} streaming={item.streaming} animate={!item.replay} />
-      </div>
+      {/* 折叠时不渲染思考正文：历史会话里大段思考不占 DOM 与内存 */}
+      {open && (
+        <div className="agent-thinking-body">
+          <TypewriterMarkdown text={item.text} streaming={item.streaming} animate={!item.replay} />
+        </div>
+      )}
     </details>
   );
 }

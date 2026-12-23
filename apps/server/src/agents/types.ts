@@ -6,6 +6,7 @@ import type {
   AgentModelList,
   AgentPerAgentSettings,
   AgentPermissionOption,
+  AgentSlashCommand,
   AgentTurnRequest,
 } from '@workbench/shared';
 
@@ -106,6 +107,8 @@ export interface AgentProvider {
   readonly capabilities: AgentCapabilities;
   /** 权限选项（含参数映射） */
   readonly permissions: AgentPermissionDefinition[];
+  /** 该 CLI 支持的斜杠命令（工作台可执行 / 仅交互终端） */
+  readonly slashCommands: AgentSlashCommand[];
 
   /** 平台相关的额外搜索目录（PATH 缺失兜底） */
   extraSearchDirs(platform: PlatformName): string[];

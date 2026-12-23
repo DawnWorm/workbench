@@ -247,7 +247,8 @@ export function ToolsPage() {
 
   /** 导出：把勾选工具写成 JSON 文件 */
   const doExport = () => {
-    const selected = tools.filter((t) => exportSel.has(t.id));
+    // 按分类分组顺序导出，与弹窗展示顺序一致
+    const selected = exportGroups.flatMap((g) => g.items).filter((t) => exportSel.has(t.id));
     if (selected.length === 0) { notify(tr('tools.noSelection'), 'warning'); return; }
     const doc = {
       format: 'workbench-tools',
@@ -684,6 +685,21 @@ export function ToolsPage() {
     respectPinned: !sortMode,
     uncategorizedLabel: tr('item.uncategorized'),
   });
+  // 导出弹窗按分类分组（顺序与列表一致，忽略搜索过滤）
+  const exportGroups = groupByCategory(sortByPinned(tools), {
+    categoryOrder,
+    uncategorizedLabel: tr('item.uncategorized'),
+  });
+  /** 导出：分类级全选/取消全选 */
+  const toggleExportGroup = (ids: string[], select: boolean) => {
+    setExportSel((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (select) next.add(id); else next.delete(id);
+      }
+      return next;
+    });
+  };
   const { groups, itemProps, groupProps, reset: resetDrag } = useDragReorder<Tool>({
     kind: 'tool',
     baseGroups,
@@ -1273,21 +1289,49 @@ export function ToolsPage() {
               <span className="transfer-count">{tr('tools.selectedCount', { count: exportSel.size })}</span>
             </div>
             <div className="transfer-list">
-              {tools.map((item) => (
-                <label className="transfer-item" key={item.id}>
-                  <input
-                    type="checkbox"
-                    checked={exportSel.has(item.id)}
-                    onChange={(e) => setExportSel((prev) => {
-                      const next = new Set(prev);
-                      if (e.target.checked) next.add(item.id); else next.delete(item.id);
-                      return next;
-                    })}
-                  />
-                  <span className="transfer-name">{item.name}</span>
-                  <span className="badge">{typeLabel(item.type)}</span>
-                </label>
-              ))}
+              {exportGroups.map((g) => {
+                const groupIds = g.items.map((t) => t.id);
+                const count = groupIds.filter((id) => exportSel.has(id)).length;
+                const all = groupIds.length > 0 && count === groupIds.length;
+                return (
+                  <div className="transfer-group" key={g.key}>
+                    <label className="transfer-group-head">
+                      <input
+                        type="checkbox"
+                        checked={all}
+                        ref={(el) => {
+                          if (el) el.indeterminate = count > 0 && !all;
+                        }}
+                        onChange={(e) => toggleExportGroup(groupIds, e.target.checked)}
+                        aria-label={g.label}
+                      />
+                      {g.uncategorized ? null : <IconTag size={14} className="group-icon" />}
+                      <span>{g.label}</span>
+                      <span className="field-hint">{count}/{groupIds.length}</span>
+                    </label>
+                    <div className="transfer-group-items">
+                      {g.items.map((item) => (
+                        <label className="transfer-item" key={item.id}>
+                          <input
+                            type="checkbox"
+                            checked={exportSel.has(item.id)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setExportSel((prev) => {
+                                const next = new Set(prev);
+                                if (checked) next.add(item.id); else next.delete(item.id);
+                                return next;
+                              });
+                            }}
+                          />
+                          <span className="transfer-name">{item.name}</span>
+                          <span className="badge">{typeLabel(item.type)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
             <div className="modal-footer">
               <button className="btn secondary" onClick={() => setShowExport(false)}>{tr('common.cancel')}</button>

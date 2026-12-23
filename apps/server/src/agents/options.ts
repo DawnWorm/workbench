@@ -25,11 +25,12 @@ export class AgentOptionsService {
       risk: p.risk,
       description: p.description,
     }));
+    const slashCommands = provider.slashCommands;
 
     if (!opts.refresh) {
       const cached = this.cache.get(id);
       if (cached && Date.now() - cached.at < this.ttlMs) {
-        return { models: cached.data.models, permissions };
+        return { models: cached.data.models, permissions, slashCommands };
       }
     }
 
@@ -44,6 +45,7 @@ export class AgentOptionsService {
           note: '该智能体当前不可用，安装后可获取模型列表',
         },
         permissions,
+        slashCommands,
       };
     }
 
@@ -64,8 +66,8 @@ export class AgentOptionsService {
       };
     }
 
-    this.cache.set(id, { at: Date.now(), data: { models, permissions } });
-    return { models, permissions };
+    this.cache.set(id, { at: Date.now(), data: { models, permissions, slashCommands } });
+    return { models, permissions, slashCommands };
   }
 
   invalidate(): void {

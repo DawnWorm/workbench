@@ -2,6 +2,7 @@ import type {
   AgentCapabilities,
   AgentModelList,
   AgentModelOption,
+  AgentSlashCommand,
   AgentTurnRequest,
 } from '@workbench/shared';
 import { CodexCompatibleProvider } from '../base/codex-compatible.base.js';
@@ -66,6 +67,30 @@ export class TraeProvider extends CodexCompatibleProvider {
       description: '等价 -y/--dangerously-bypass-approvals-and-sandbox，仅在隔离环境使用',
       args: ['-y'],
     },
+  ];
+
+  /** Trae CLI 官方斜杠命令（交互终端能力；无头模式下仅通用动作可执行） */
+  readonly slashCommands: AgentSlashCommand[] = [
+    { id: 'models', kind: 'action', action: 'model', description: '选择本次使用的模型' },
+    { id: 'permission', kind: 'action', action: 'permission', description: '选择本次的权限模式' },
+    { id: 'folder', kind: 'action', action: 'folder', description: '选择本次的工作目录' },
+    { id: 'agent', kind: 'action', action: 'agent', description: '切换到其他智能体' },
+    { id: 'new', kind: 'action', action: 'new', description: '开始一个新对话' },
+    { id: 'clear', kind: 'action', action: 'new', description: '清空上下文，开始新对话' },
+    { id: 'resume', kind: 'action', action: 'history', description: '恢复历史会话' },
+    { id: 'skills', kind: 'action', action: 'skill', description: '调用已同步到当前智能体的技能' },
+    { id: 'copy', kind: 'action', action: 'copy', description: '复制最近一条回答' },
+    { id: 'stop', kind: 'action', action: 'stop', description: '停止所有后台终端与当前运行' },
+    { id: 'init', kind: 'cli-only', description: '生成项目说明文件（AGENTS.md）' },
+    { id: 'fork', kind: 'cli-only', description: '从当前会话复刻出一个新分支' },
+    { id: 'rename', kind: 'cli-only', description: '重命名当前会话' },
+    { id: 'compact', kind: 'cli-only', description: '压缩上下文，释放窗口空间' },
+    { id: 'diff', kind: 'cli-only', description: '查看当前工作区改动' },
+    { id: 'review', kind: 'cli-only', description: '评审当前改动并给出问题' },
+    { id: 'raw', kind: 'cli-only', description: '切换到便于复制的原始模式' },
+    { id: 'ps', kind: 'cli-only', description: '查看运行中的后台进程' },
+    { id: 'token-saving', kind: 'cli-only', description: '为新会话开启极简模式' },
+    { id: 'help', kind: 'cli-only', description: '查看帮助与全部命令' },
   ];
 
   protected execArgs(): string[] {

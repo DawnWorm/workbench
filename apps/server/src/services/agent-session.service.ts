@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentChatEvent, AgentSessionSummary } from '@workbench/shared';
 import type { Store } from '../store/store.js';
 import { AgentSessionStore, type AppendRow, type SessionMessageRow } from '../store/agent-session.store.js';
-import type { ChatSession } from '../agents/session/chat.session.js';
+import type { ChatSession, SessionEndPayload } from '../agents/session/chat.session.js';
 
 /**
  * 会话历史：主库索引（列表/标题/摘要）+ 每会话独立库文件（消息内容）。
@@ -17,9 +17,9 @@ export class AgentSessionHistoryService {
 
   // ---------- 查询（给 REST 用） ----------
 
-  list(opts: { limit?: number; before?: number } = {}): AgentSessionSummary[] {
+  list(opts: { limit?: number; before?: number; agentId?: string } = {}): AgentSessionSummary[] {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
-    return this.index.listAgentSessions(limit, opts.before);
+    return this.index.listAgentSessions(limit, opts.before, opts.agentId);
   }
 
   get(id: string): AgentSessionSummary | undefined {
@@ -149,8 +149,17 @@ export class AgentSessionHistoryService {
       if (buffer.length >= 50) flush();
     };
 
-    const onEnd = (): void => {
+    const onEnd = (payload: SessionEndPayload): void => {
       clearInterval(timer);
+      // 轮结束补一条最终用量（含本轮总时长）：历史重放也能看到完整用量
+      if (payload.usage) {
+        buffer.push({
+          turn: ctx.turn,
+          kind: 'usage',
+          createdAt: Date.now(),
+          event: { type: 'usage', usage: payload.usage },
+        });
+      }
       flush();
       try {
         this.index.touchAgentSession(ctx.appSessionId, {

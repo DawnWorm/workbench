@@ -923,16 +923,20 @@ export class Store {
   }
 
   /** 列表（keyset 分页：before = 上一页最后一条的 updated_at，禁止 OFFSET） */
-  listAgentSessions(limit: number, before?: number): AgentSessionSummary[] {
-    const rows = before
-      ? (this.db
-          .prepare(
-            'SELECT * FROM agent_sessions WHERE status = ? AND updated_at < ? ORDER BY updated_at DESC LIMIT ?',
-          )
-          .all('active', before, limit) as Record<string, unknown>[])
-      : (this.db
-          .prepare('SELECT * FROM agent_sessions WHERE status = ? ORDER BY updated_at DESC LIMIT ?')
-          .all('active', limit) as Record<string, unknown>[]);
+  listAgentSessions(limit: number, before?: number, agentId?: string): AgentSessionSummary[] {
+    const params: (string | number)[] = ['active'];
+    let sql = 'SELECT * FROM agent_sessions WHERE status = ?';
+    if (agentId) {
+      sql += ' AND agent_id = ?';
+      params.push(agentId);
+    }
+    if (before) {
+      sql += ' AND updated_at < ?';
+      params.push(before);
+    }
+    sql += ' ORDER BY updated_at DESC LIMIT ?';
+    params.push(limit);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
     return rows.map((r) => this.rowToSession(r));
   }
 

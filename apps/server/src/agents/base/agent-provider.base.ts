@@ -6,6 +6,7 @@ import type {
   AgentChatEvent,
   AgentId,
   AgentModelList,
+  AgentSlashCommand,
   AgentTurnRequest,
 } from '@workbench/shared';
 import { resolveBinary, runProbeCommand } from './exec.resolver.js';
@@ -38,6 +39,22 @@ export abstract class AbstractAgentProvider implements AgentProvider {
 
   /** 权限选项；默认「跟随 CLI 默认」，子类覆盖 */
   readonly permissions: AgentPermissionDefinition[] = [];
+
+  /**
+   * 斜杠命令：默认给出工作台在无头模式下等价可执行的通用动作；
+   * 子类按各自 CLI 的官方命令表覆盖（包含仅交互终端可用的命令，kind=cli-only）。
+   */
+  readonly slashCommands: AgentSlashCommand[] = [
+    { id: 'models', kind: 'action', action: 'model', description: '选择本次使用的模型' },
+    { id: 'permission', kind: 'action', action: 'permission', description: '选择本次的权限模式' },
+    { id: 'folder', kind: 'action', action: 'folder', description: '选择本次的工作目录' },
+    { id: 'agent', kind: 'action', action: 'agent', description: '切换到其他智能体' },
+    { id: 'new', kind: 'action', action: 'new', description: '开始一个新会话' },
+    { id: 'resume', kind: 'action', action: 'history', description: '打开历史会话' },
+    { id: 'skills', kind: 'action', action: 'skill', description: '调用已同步到当前智能体的技能' },
+    { id: 'copy', kind: 'action', action: 'copy', description: '复制最近一条回答' },
+    { id: 'stop', kind: 'action', action: 'stop', description: '停止当前运行' },
+  ];
 
   /** 平台相关的额外搜索目录 */
   extraSearchDirs(platform: PlatformName = this.platformHint()): string[] {

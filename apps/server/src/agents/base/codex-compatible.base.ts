@@ -37,6 +37,10 @@ export abstract class CodexCompatibleProvider extends AbstractAgentProvider {
   }
 
   buildChatSpawn(req: AgentTurnRequest, env: ResolvedAgent): SpawnSpec {
+    // 提示词统一走 stdin（PROMPT 传 `-`）：Windows 上 traecli / codex 是 .cmd 入口，
+    // 经 cmd.exe 启动时参数不能含换行，多行提示词或图片附加说明会触发
+    // cross-spawn 报错「Arguments cannot contain line breaks when executed through cmd.exe」。
+    // 两家 CLI 均支持「PROMPT 为 - 时从标准输入读取」，同时规避 argv 长度上限。
     if (req.resumeSessionId) {
       // 续接：沿用会话原有策略，不再重复传权限/目录，避免触发不支持的参数
       const args = [
@@ -44,9 +48,9 @@ export abstract class CodexCompatibleProvider extends AbstractAgentProvider {
         req.resumeSessionId,
         ...this.resumeTailArgs(),
         ...this.resumeExtraArgs(req, env),
-        req.prompt,
+        '-',
       ];
-      return { cmd: env.bin, args, cwd: req.cwd, env: env.settings.env };
+      return { cmd: env.bin, args, cwd: req.cwd, env: env.settings.env, stdin: req.prompt };
     }
 
     const permission = this.permissionArgs(req.permissionMode);
@@ -56,8 +60,8 @@ export abstract class CodexCompatibleProvider extends AbstractAgentProvider {
     common.push(...permission.args);
     common.push(...(env.settings.extraArgs ?? []));
 
-    const args = [...this.execArgs(), ...common, req.prompt];
-    return { cmd: env.bin, args, cwd: req.cwd, env: permission.env };
+    const args = [...this.execArgs(), ...common, '-'];
+    return { cmd: env.bin, args, cwd: req.cwd, env: permission.env, stdin: req.prompt };
   }
 
   parseLine(line: string, ctx: ParseContext): AgentChatEvent[] {

@@ -136,6 +136,22 @@ export function SkillSyncPanel({
                 {t('settings.skillSync.syncedTo', { dirs: result.targetDirs.join('、') })}
               </div>
             )}
+            {result.shared.length > 0 && (
+              <div className="settings-hint">
+                {t('settings.skillSync.sharedTitle')}：
+                {result.shared
+                  .map((s) => {
+                    const label =
+                      s.action === 'created'
+                        ? t('settings.skillSync.sharedCreated')
+                        : s.action === 'updated'
+                          ? t('settings.skillSync.sharedUpdated')
+                          : t('settings.skillSync.sharedSkipped');
+                    return s.message ? `${label}（${s.message}）` : label;
+                  })
+                  .join('；')}
+              </div>
+            )}
             {unsupportedMessage && <div className="settings-hint">{unsupportedMessage}</div>}
             {result.errors.length > 0 && (
               <div className="agent-notice danger">

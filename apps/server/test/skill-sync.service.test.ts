@@ -50,6 +50,12 @@ function main(): void {
         fs.existsSync(path.join(project, '.claude', 'skills', '_shared', 'wb_api.py')),
         '共享脚本应复制到目标根',
       );
+      assert.equal(result.shared.length, 1, '应报告共享脚本状态');
+      assert.equal(result.shared[0].action, 'created');
+      assert.ok(
+        fs.existsSync(path.join(project, '.claude', 'skills', '_shared', '.wb-shared.json')),
+        '应写入共享脚本指纹清单',
+      );
     }
 
     // 2) 幂等：版本相同跳过，不重复写入
@@ -58,6 +64,7 @@ function main(): void {
       assert.equal(result.synced, 0);
       assert.equal(result.skipped, 2);
       assert.equal(result.conflicts.length, 0);
+      assert.equal(result.shared[0]?.action, 'skipped', '共享脚本未变应跳过');
     }
 
     // 3) 版本不同：产生冲突且不覆盖
@@ -99,6 +106,24 @@ function main(): void {
       assert.ok(fs.existsSync(path.join(project, '.claude', 'skills', 'skill-b-v1', 'SKILL.md')));
       const kept = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version: string };
       assert.equal(kept.version, '0.5.0');
+    }
+
+    // 5.5) 共享脚本陈旧：源变更 → 覆盖并备份旧目录（避免新脚本配旧 wb_api.py）
+    {
+      fs.writeFileSync(path.join(source, '_shared', 'wb_api.py'), '# shared v2\n');
+      const result = service.sync({ agentId: 'claude', scope: 'project' });
+      assert.equal(result.shared[0]?.action, 'updated', '源共享脚本变更应覆盖');
+      assert.equal(
+        fs.readFileSync(path.join(project, '.claude', 'skills', '_shared', 'wb_api.py'), 'utf8'),
+        '# shared v2\n',
+      );
+      const backups = fs.readdirSync(path.join(project, '.claude', 'skills', '.wb-skill-backup'));
+      assert.ok(
+        backups.some((name) => name.startsWith('_shared-')),
+        '覆盖共享脚本前应备份旧目录',
+      );
+      const again = service.sync({ agentId: 'claude', scope: 'project' });
+      assert.equal(again.shared[0]?.action, 'skipped', '覆盖后指纹一致应跳过');
     }
 
     // 6) 用户级同步：写到 home

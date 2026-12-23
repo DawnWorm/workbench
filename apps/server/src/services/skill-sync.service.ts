@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type {
   AgentId,
+  AgentSkillSummary,
   SkillSyncConflict,
   SkillSyncItem,
   SkillSyncResult,
   SkillSyncScope,
+  SkillSyncSharedItem,
 } from '@workbench/shared';
 import { AGENT_IDS } from '@workbench/shared';
 import { SKILL_DIR_MAP } from '../config.js';
@@ -48,6 +51,8 @@ export interface SkillSyncDeps {
 
 /** 每个技能目录内的同步清单，供下次同步比对版本 */
 const MANIFEST = '.wb-skill.json';
+/** 目标 `_shared` 内的指纹清单：源共享脚本变了就覆盖（旧版本先备份） */
+const SHARED_MANIFEST = '.wb-shared.json';
 
 /**
  * 技能同步：把 workbench-skills 源目录按 CLI 映射表同步到目标技能目录。
@@ -55,6 +60,90 @@ const MANIFEST = '.wb-skill.json';
  */
 export class SkillSyncService {
   constructor(private readonly deps: SkillSyncDeps) {}
+
+  /**
+   * 列出当前智能体「已同步」的技能：读取目标技能目录里的 SKILL.md 元信息。
+   * 供智能体页 `/` 菜单展示并调用；不存在/不可读的目录直接跳过，不抛错。
+   */
+  listSkills(
+    agentId: AgentId,
+    opts: { scope?: SkillSyncScope; projectRoot?: string } = {},
+  ): AgentSkillSummary[] {
+    const mapping = SKILL_DIR_MAP[agentId];
+    if (!mapping) return [];
+    const projectRoot = opts.projectRoot ? path.resolve(opts.projectRoot) : this.deps.projectRoot;
+    const homeDir = this.deps.homeDir ?? os.homedir();
+    const scope = opts.scope ?? 'project';
+    const roots: { dir: string; source: 'project' | 'user' }[] = [];
+    if (scope === 'project' || scope === 'both') {
+      roots.push({ dir: path.join(projectRoot, mapping.project), source: 'project' });
+    }
+    if (scope === 'user' || scope === 'both') {
+      roots.push({ dir: path.join(homeDir, mapping.user), source: 'user' });
+    }
+
+    const seen = new Set<string>();
+    const out: AgentSkillSummary[] = [];
+    for (const root of roots) {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(root.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === '_shared') continue;
+        if (seen.has(entry.name)) continue;
+        const dir = path.join(root.dir, entry.name);
+        const meta = this.readSkillMeta(dir);
+        if (!meta) continue;
+        seen.add(entry.name);
+        out.push({
+          name: meta.name || entry.name,
+          description: meta.description ?? '',
+          version: meta.version,
+          path: dir,
+          source: root.source,
+        });
+      }
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** 读取 SKILL.md frontmatter（name/description/version）与同步清单版本 */
+  private readSkillMeta(
+    dir: string,
+  ): { name?: string; description?: string; version?: string } | undefined {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
+    } catch {
+      return undefined;
+    }
+    const meta: { name?: string; description?: string; version?: string } = {
+      name: path.basename(dir),
+    };
+    const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+    if (block) {
+      for (const line of block[1].split(/\r?\n/)) {
+        const match = /^(\w+)\s*:\s*(.+)$/.exec(line.trim());
+        if (!match) continue;
+        const value = match[2].trim().replace(/^["']|["']$/g, '');
+        if (match[1] === 'name') meta.name = value;
+        if (match[1] === 'description') meta.description = value;
+        if (match[1] === 'version') meta.version = value;
+      }
+    }
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(dir, MANIFEST), 'utf8')) as {
+        version?: string;
+      };
+      if (manifest.version) meta.version = manifest.version;
+    } catch {
+      /* 无同步清单：用 frontmatter 版本 */
+    }
+    return meta;
+  }
 
   sync(req: SkillSyncRequest): SkillSyncResult {
     if (!AGENT_IDS.includes(req.agentId)) {
@@ -86,7 +175,7 @@ export class SkillSyncService {
           message: unsupportedReason,
         });
       }
-      return this.buildResult(req, [], items, conflicts);
+      return this.buildResult(req, [], items, conflicts, []);
     }
 
     const roots: string[] = [];
@@ -99,8 +188,13 @@ export class SkillSyncService {
 
     const overwrite = new Set(req.overwrite ?? []);
     const saveAs = req.saveAs ?? {};
+    const sharedItems: SkillSyncSharedItem[] = [];
 
     for (const root of roots) {
+      // 共享脚本按「源内容指纹」同步：源变了就备份旧目录后覆盖，避免新脚本配旧 wb_api.py
+      const shared = this.syncShared(root);
+      if (shared) sharedItems.push(shared);
+
       for (const skill of registry.skills) {
         const missing = this.validateSourceSkill(skill);
         if (missing.length) {
@@ -113,7 +207,6 @@ export class SkillSyncService {
           });
           continue;
         }
-        this.ensureShared(root);
 
         const targetDir = path.join(root, skill.name);
         if (!fs.existsSync(targetDir)) {
@@ -181,7 +274,7 @@ export class SkillSyncService {
       }
     }
 
-    return this.buildResult(req, roots, items, conflicts);
+    return this.buildResult(req, roots, items, conflicts, sharedItems);
   }
 
   private buildResult(
@@ -189,12 +282,14 @@ export class SkillSyncService {
     targetDirs: string[],
     items: SkillSyncItem[],
     conflicts: SkillSyncConflict[],
+    shared: SkillSyncSharedItem[],
   ): SkillSyncResult {
     return {
       agentId: req.agentId,
       scope: req.scope,
       targetDirs,
       items,
+      shared,
       synced: items.filter((i) => i.action === 'created' || i.action === 'updated').length,
       skipped: items.filter((i) => i.action === 'skipped' || i.action === 'unsupported').length,
       conflicts,
@@ -238,12 +333,76 @@ export class SkillSyncService {
     return missing;
   }
 
-  /** 共享脚本：目标根下不存在时复制一次（已存在不覆盖，避免静默改动） */
-  private ensureShared(root: string): void {
+  /**
+   * 共享脚本同步：按源内容指纹判断目标 `_shared` 是否陈旧。
+   * - 目标不存在 → 复制；
+   * - 指纹一致 → 跳过；
+   * - 指纹不一致（含没有指纹清单的旧版本）→ 备份旧目录后覆盖。
+   * 否则会出现「新技能脚本 + 旧 wb_api.py」：运行即 AttributeError（如缺少 rag_status）。
+   */
+  private syncShared(root: string): SkillSyncSharedItem | undefined {
     const src = path.join(this.deps.sourceDir, '_shared');
+    if (!fs.existsSync(src)) return undefined;
     const dest = path.join(root, '_shared');
-    if (!fs.existsSync(src) || fs.existsSync(dest)) return;
+    const fingerprint = this.dirFingerprint(src);
+
+    if (!fs.existsSync(dest)) {
+      this.copyDir(src, dest);
+      this.writeSharedManifest(dest, fingerprint);
+      return { action: 'created', path: dest };
+    }
+
+    const current = this.readSharedManifest(dest);
+    if (current && current === fingerprint) return { action: 'skipped', path: dest };
+
+    const backup = this.backupDir(root, dest, '_shared', current ?? 'unknown');
     this.copyDir(src, dest);
+    this.writeSharedManifest(dest, fingerprint);
+    return { action: 'updated', path: dest, message: `已备份旧版本到 ${backup}` };
+  }
+
+  private writeSharedManifest(dir: string, fingerprint: string): void {
+    fs.writeFileSync(
+      path.join(dir, SHARED_MANIFEST),
+      JSON.stringify({ fingerprint, syncedAt: Date.now() }, null, 2),
+    );
+  }
+
+  private readSharedManifest(dir: string): string | undefined {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, SHARED_MANIFEST), 'utf8')) as {
+        fingerprint?: string;
+      };
+      return typeof parsed.fingerprint === 'string' && parsed.fingerprint ? parsed.fingerprint : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 目录内容指纹（跳过 __pycache__）：相对路径 + 文件内容，用于判断共享脚本是否陈旧 */
+  private dirFingerprint(dir: string): string {
+    const hash = crypto.createHash('sha1');
+    const walk = (current: string, rel: string): void => {
+      const entries = fs
+        .readdirSync(current, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.name === '__pycache__') continue;
+        const full = path.join(current, entry.name);
+        const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walk(full, relPath);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        hash.update(relPath);
+        hash.update('\0');
+        hash.update(fs.readFileSync(full));
+        hash.update('\0');
+      }
+    };
+    walk(dir, '');
+    return hash.digest('hex').slice(0, 16);
   }
 
   private copySkill(skill: RegistrySkill, targetDir: string): void {

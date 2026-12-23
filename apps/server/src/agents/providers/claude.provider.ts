@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentModelList } from '@workbench/shared';
+import type { AgentCapabilities, AgentModelList, AgentSlashCommand } from '@workbench/shared';
 import { ClaudeCompatibleProvider } from '../base/claude-compatible.base.js';
 import type { AgentPermissionDefinition } from '../types.js';
 
@@ -74,6 +74,39 @@ export class ClaudeProvider extends ClaudeCompatibleProvider {
       description: '不检查任何权限，等价于完全放行，仅在隔离环境使用',
       args: ['--permission-mode', 'bypassPermissions'],
     },
+  ];
+
+  /** Claude Code 官方斜杠命令（无头模式下仅部分有等价动作，其余标注 cli-only） */
+  readonly slashCommands: AgentSlashCommand[] = [
+    { id: 'model', kind: 'action', action: 'model', description: '切换模型（Opus / Sonnet / Haiku）' },
+    { id: 'permissions', kind: 'action', action: 'permission', description: '调整工具权限与审批规则' },
+    { id: 'add-dir', kind: 'action', action: 'folder', description: '添加本次可访问的工作目录' },
+    { id: 'clear', kind: 'action', action: 'new', description: '清空上下文，开始新会话' },
+    { id: 'resume', kind: 'action', action: 'history', description: '恢复历史会话' },
+    { id: 'skills', kind: 'action', action: 'skill', description: '调用已同步到当前智能体的技能' },
+    { id: 'compact', kind: 'cli-only', description: '压缩对话历史以释放上下文' },
+    { id: 'context', kind: 'cli-only', description: '查看上下文窗口占用' },
+    { id: 'usage', kind: 'cli-only', description: '查看本次用量与花费（/cost 别名）' },
+    { id: 'cost', kind: 'cli-only', description: '查看本次用量与花费' },
+    { id: 'effort', kind: 'cli-only', description: '调整推理强度' },
+    { id: 'plan', kind: 'cli-only', description: '进入只读规划模式' },
+    { id: 'rewind', kind: 'cli-only', description: '回滚代码与对话到检查点' },
+    { id: 'branch', kind: 'cli-only', description: '从当前会话分支出新分支' },
+    { id: 'fork', kind: 'cli-only', description: '把当前会话复制到后台会话' },
+    { id: 'btw', kind: 'cli-only', description: '提问但不写入对话历史' },
+    { id: 'diff', kind: 'cli-only', description: '查看本次改动' },
+    { id: 'code-review', kind: 'cli-only', description: '评审当前改动（/review 别名）' },
+    { id: 'security-review', kind: 'cli-only', description: '安全评审当前改动' },
+    { id: 'init', kind: 'cli-only', description: '生成项目说明文件（CLAUDE.md）' },
+    { id: 'memory', kind: 'cli-only', description: '查看与管理项目记忆' },
+    { id: 'mcp', kind: 'cli-only', description: '管理 MCP 服务器' },
+    { id: 'agents', kind: 'cli-only', description: '管理子智能体' },
+    { id: 'hooks', kind: 'cli-only', description: '管理生命周期钩子' },
+    { id: 'config', kind: 'cli-only', description: '打开配置编辑器' },
+    { id: 'doctor', kind: 'cli-only', description: '诊断安装与配置问题' },
+    { id: 'status', kind: 'cli-only', description: '查看会话状态与设置' },
+    { id: 'export', kind: 'cli-only', description: '导出对话' },
+    { id: 'help', kind: 'cli-only', description: '查看帮助与全部命令' },
   ];
 
   protected printArgs(): string[] {

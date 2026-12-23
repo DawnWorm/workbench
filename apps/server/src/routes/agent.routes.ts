@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type {
   AgentTurnRequest,
@@ -8,6 +10,60 @@ import type { AgentService } from '../services/agent.service.js';
 import type { AgentSessionHistoryService } from '../services/agent-session.service.js';
 import type { Store } from '../store/store.js';
 import type { ChatSession } from '../agents/session/chat.session.js';
+import { ValidationError } from '../errors.js';
+
+/** @ 引用文件：目录扫描上限（条数 / 深度）与缓存，避免每次输入都全量遍历 */
+const FILE_SCAN_LIMIT = 4000;
+const FILE_SCAN_DEPTH = 4;
+const FILE_CACHE_TTL_MS = 30_000;
+const FILE_SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  'target',
+  'vendor',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.cache',
+]);
+const fileCache = new Map<string, { at: number; files: string[] }>();
+
+/** 扫描目录下的文件（深度与条数受限、跳过重目录），返回相对路径（统一 / 分隔） */
+function scanFiles(root: string): string[] {
+  const cached = fileCache.get(root);
+  if (cached && Date.now() - cached.at < FILE_CACHE_TTL_MS) return cached.files;
+
+  const out: string[] = [];
+  const stack: { dir: string; depth: number }[] = [{ dir: root, depth: 0 }];
+  while (stack.length > 0 && out.length < FILE_SCAN_LIMIT) {
+    const { dir, depth } = stack.pop() as { dir: string; depth: number };
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (out.length >= FILE_SCAN_LIMIT) break;
+      if (entry.isDirectory()) {
+        if (depth >= FILE_SCAN_DEPTH) continue;
+        if (entry.name.startsWith('.') || FILE_SKIP_DIRS.has(entry.name)) continue;
+        stack.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+      } else if (entry.isFile()) {
+        out.push(path.relative(root, path.join(dir, entry.name)).split(path.sep).join('/'));
+      }
+    }
+  }
+  out.sort((a, b) => a.localeCompare(b));
+  fileCache.set(root, { at: Date.now(), files: out });
+  return out;
+}
 
 /**
  * 智能体路由：REST 用于探测/选项/统计/会话历史，WebSocket 用于聊天流。
@@ -43,13 +99,34 @@ export function registerAgentRoutes(
 
   // ---------- 会话历史 ----------
 
-  /** 列表（keyset 分页：before = 上一页末条 updated_at） */
-  app.get<{ Querystring: { limit?: string; before?: string } }>(
+  /** 列表（keyset 分页：before = 上一页末条 updated_at；agentId 限定某个智能体的会话） */
+  app.get<{ Querystring: { limit?: string; before?: string; agentId?: string } }>(
     '/api/agent-sessions',
     async (req) => {
       const limit = Number(req.query.limit) || 50;
       const before = req.query.before ? Number(req.query.before) : undefined;
-      return { sessions: history.list({ limit, before }) };
+      return { sessions: history.list({ limit, before, agentId: req.query.agentId }) };
+    },
+  );
+
+  /** @ 引用文件：列出工作目录下的文件（相对路径），供输入框 @ 弹层检索 */
+  app.get<{ Querystring: { dir?: string; q?: string; limit?: string } }>(
+    '/api/agents/files',
+    async (req) => {
+      const dir = req.query.dir?.trim();
+      if (!dir || !path.isAbsolute(dir)) throw new ValidationError('目录必须是绝对路径');
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(dir);
+      } catch {
+        throw new ValidationError(`目录不存在: ${dir}`);
+      }
+      if (!stat.isDirectory()) throw new ValidationError('不是文件夹');
+      const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
+      const q = (req.query.q ?? '').trim().toLowerCase();
+      const files = scanFiles(dir);
+      const hits = (q ? files.filter((file) => file.toLowerCase().includes(q)) : files).slice(0, limit);
+      return { dir, files: hits };
     },
   );
 

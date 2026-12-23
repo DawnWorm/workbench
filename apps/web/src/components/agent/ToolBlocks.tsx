@@ -51,22 +51,50 @@ function CollapsibleBlock({
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary className="agent-block-head">{summary}</summary>
-      {children}
+      {/* 折叠时不渲染明细：长会话里大量工具输出/终端日志不占 DOM 与内存 */}
+      {open && children}
     </details>
+  );
+}
+
+/** 工具明细：只在展开时挂载，避免大入参/长输出在折叠状态下反复序列化与占内存 */
+function ToolDetail({ item }: { item: ToolItem }) {
+  const { t } = useI18n();
+  const inputText = item.input === undefined ? '' : JSON.stringify(item.input, null, 2);
+  return (
+    <>
+      {item.images && item.images.length > 0 && (
+        <div className="agent-detail-section">
+          <ChatImages images={item.images} />
+        </div>
+      )}
+      {inputText && (
+        <div className="agent-detail-section">
+          <div className="agent-detail-label">{t('agent.block.input')}</div>
+          <pre className="agent-pre">{inputText}</pre>
+        </div>
+      )}
+      {item.output !== undefined && (
+        <div className="agent-detail-section">
+          <div className="agent-detail-label">{t('agent.block.result')}</div>
+          <pre className="agent-pre">{item.output || '( )'}</pre>
+        </div>
+      )}
+    </>
   );
 }
 
 /** 工具调用 / 结果（整卡可折叠：头部是摘要，入参+结果收进明细） */
 export function ToolCallBlock({ item }: { item: ToolItem }) {
   const { t } = useI18n();
-  const inputText = item.input === undefined ? '' : JSON.stringify(item.input, null, 2);
   const running = item.ok === undefined;
   const status = running
     ? t('agent.block.running')
     : item.ok
       ? t('agent.block.success')
       : t('agent.block.fail');
-  const hasDetail = Boolean(inputText) || item.output !== undefined || Boolean(item.images?.length);
+  const hasDetail =
+    item.input !== undefined || item.output !== undefined || Boolean(item.images?.length);
 
   if (!hasDetail) {
     return (
@@ -92,23 +120,7 @@ export function ToolCallBlock({ item }: { item: ToolItem }) {
         </>
       }
     >
-      {item.images && item.images.length > 0 && (
-        <div className="agent-detail-section">
-          <ChatImages images={item.images} />
-        </div>
-      )}
-      {inputText && (
-        <div className="agent-detail-section">
-          <div className="agent-detail-label">{t('agent.block.input')}</div>
-          <pre className="agent-pre">{inputText}</pre>
-        </div>
-      )}
-      {item.output !== undefined && (
-        <div className="agent-detail-section">
-          <div className="agent-detail-label">{t('agent.block.result')}</div>
-          <pre className="agent-pre">{item.output || '( )'}</pre>
-        </div>
-      )}
+      <ToolDetail item={item} />
     </CollapsibleBlock>
   );
 }

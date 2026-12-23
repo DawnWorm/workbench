@@ -4,22 +4,22 @@
   "skills": [
     {
       "name": "workbench-tool-manager",
-      "version": "1.0.0",
-      "description": "增删改查工作台工具（命令 / 文件 / 应用 / 书签），写操作经脚本层确认闸门",
+      "version": "1.1.0",
+      "description": "工作台工具管理：新建/创建/做几个/批量/修改/删除/查看/执行工具；工具类型含命令、文件、应用、书签，含步骤与参数定义",
       "entry": "scripts/tool_manager.py",
       "requires": ["_shared/wb_api.py"]
     },
     {
       "name": "workbench-pipeline-manager",
-      "version": "1.0.0",
-      "description": "增删改查工作台流水线，写操作经脚本层确认闸门",
+      "version": "1.1.0",
+      "description": "工作台流水线管理：新建/编排/修改/删除/执行流水线，把多个工具或脚本按步骤串行或并行执行",
       "entry": "scripts/pipeline_manager.py",
       "requires": ["_shared/wb_api.py"]
     },
     {
       "name": "workbench-note-module-manager",
-      "version": "1.0.0",
-      "description": "增删改查笔记 / 笔记本 / 模块，写操作经脚本层确认闸门",
+      "version": "1.1.0",
+      "description": "工作台笔记/笔记本/模块管理：写几篇笔记、整理笔记本、做模块并启动停止；笔记为 Markdown 正文，模块含启动停止脚本与健康检查",
       "entry": "scripts/note_module_manager.py",
       "requires": ["_shared/wb_api.py"]
     },

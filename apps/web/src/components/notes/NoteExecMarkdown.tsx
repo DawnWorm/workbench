@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
 import {
-  currentExecPlatform,
   parseNoteExecUnits,
   type ExecPlatform,
   type NoteExecSession,
 } from '@workbench/shared';
+import { useHostPlatform } from '../../hooks/useHostPlatform';
 import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
 import { ExecUnitBlock } from './ExecUnitBlock';
 import { resolveNoteAssetUrl } from './noteMarkdown';
@@ -38,7 +38,8 @@ export function NoteExecMarkdown({
   onRunUnit,
   onCancel,
 }: NoteExecMarkdownProps) {
-  const resolvedPlatform = platform ?? currentExecPlatform();
+  const hostPlatform = useHostPlatform();
+  const resolvedPlatform = platform ?? hostPlatform;
   const parsed = useMemo(
     () => parseNoteExecUnits(text, resolvedPlatform),
     [text, resolvedPlatform],

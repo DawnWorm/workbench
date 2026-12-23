@@ -10,7 +10,7 @@ import type {
 } from '@workbench/shared';
 import { agentsApi } from '../api/agents';
 import { gt, translateSys } from '../i18n';
-import { applyEvent, finalizeStreaming, pendingItem, userItem, type ChatItem } from './chatModel';
+import { applyEvent, finalizeStreaming, pendingItem, pruneImages, userItem, type ChatItem } from './chatModel';
 
 /** 把 data URL 拆成 { mediaType, data }，供本地缩略图展示 */
 function dataUrlToImage(input: AgentImageInput): AgentImage | undefined {
@@ -192,7 +192,8 @@ export function useAgentChat() {
       const localImages = (request.images ?? [])
         .map(dataUrlToImage)
         .filter((img): img is AgentImage => Boolean(img));
-      setItems((prev) => [...prev, userItem(prompt, localImages), pendingItem()]);
+      // 只保留最近几条带图消息的图片，避免 base64 图片在长会话里无限堆积
+      setItems((prev) => pruneImages([...prev, userItem(prompt, localImages), pendingItem()]));
 
       try {
         const ws = await ensureSocket();

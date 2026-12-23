@@ -744,10 +744,50 @@ export interface AgentPermissionOption {
   description: string;
 }
 
-/** 某智能体的可选项（模型 + 权限） */
+/** 斜杠命令可映射的工作台动作 */
+export type AgentSlashAction =
+  | 'model'
+  | 'permission'
+  | 'folder'
+  | 'agent'
+  | 'new'
+  | 'history'
+  | 'copy'
+  | 'stop'
+  | 'file'
+  | 'skill';
+
+/** 当前智能体已同步的技能（供 / 菜单列出并调用） */
+export interface AgentSkillSummary {
+  name: string;
+  description: string;
+  version?: string;
+  /** 技能目录绝对路径 */
+  path: string;
+  /** 来源层级：项目级 / 用户级 */
+  source: 'project' | 'user';
+}
+
+/** 某智能体支持的斜杠命令（按 CLI 实际能力列出） */
+export interface AgentSlashCommand {
+  /** 命令名，不含斜杠 */
+  id: string;
+  description: string;
+  /**
+   * action：工作台可直接执行（无头模式等价能力）；
+   * cli-only：仅 CLI 交互终端支持，列出但不可执行。
+   */
+  kind: 'action' | 'cli-only';
+  /** kind=action 时的工作台动作 */
+  action?: AgentSlashAction;
+}
+
+/** 某智能体的可选项（模型 + 权限 + 斜杠命令） */
 export interface AgentOptionsPayload {
   models: AgentModelList;
   permissions: AgentPermissionOption[];
+  /** 该智能体支持的斜杠命令（未提供时前端回落到通用动作） */
+  slashCommands: AgentSlashCommand[];
 }
 
 /** 聊天中携带的图片（base64，不含 data: 前缀） */
@@ -879,6 +919,15 @@ export interface SkillSyncConflict {
   targetPath: string;
 }
 
+/** 共享脚本（_shared）的同步结果：按目标根一条 */
+export interface SkillSyncSharedItem {
+  action: SkillSyncAction;
+  /** 目标 `_shared` 目录 */
+  path: string;
+  /** 附加说明（如旧版本备份位置） */
+  message?: string;
+}
+
 /** 技能同步结果 */
 export interface SkillSyncResult {
   agentId: AgentId;
@@ -886,6 +935,8 @@ export interface SkillSyncResult {
   /** 实际写入的技能根目录（scope=both 时两条） */
   targetDirs: string[];
   items: SkillSyncItem[];
+  /** 共享脚本（_shared）同步状态；源目录没有 _shared 时为空 */
+  shared: SkillSyncSharedItem[];
   /** 成功写入（created + updated）数量 */
   synced: number;
   /** 跳过（skipped + unsupported）数量 */

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  currentExecPlatform,
   parseNoteExecUnits,
   type ExecLanguage,
   type Note,
@@ -14,6 +13,7 @@ import {
 } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useSearch } from '../../api/useSearch';
+import { useHostPlatform } from '../../hooks/useHostPlatform';
 import { useI18n } from '../../i18n';
 import { notesApi } from '../../api/notes';
 import { ToggleRow } from '../ItemSettings';
@@ -266,9 +266,10 @@ export function NoteEditorView(props: NoteEditorViewProps) {
     : [];
 
   /** 正文中的执行单元（用于结构化编辑入口） */
+  const hostPlatform = useHostPlatform();
   const execUnits = useMemo(
-    () => (executable ? parseNoteExecUnits(effectiveBody, currentExecPlatform()).units : []),
-    [effectiveBody, executable],
+    () => (executable ? parseNoteExecUnits(effectiveBody, hostPlatform).units : []),
+    [effectiveBody, executable, hostPlatform],
   );
 
   // 打开插入面板时按需加载工具与流水线列表
