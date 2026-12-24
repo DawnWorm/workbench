@@ -1,6 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import type { ResolvedRuntime, Step } from '@workbench/shared';
 import type { PlatformAdapter } from '../platform/adapter.js';
+import { OutputDecoder } from './output.decoder.js';
 
 /** 可 kill 的运行中句柄（供取消使用） */
 export interface ScriptHandle {
@@ -97,13 +98,16 @@ export class PipelineScriptRunner {
         resolve(result);
       };
 
-      const capture = (chunk: Buffer) => {
-        const text = chunk.toString();
+      const decoder = new OutputDecoder();
+      const appendText = (text: string) => {
+        if (!text) return;
         output += text;
         opts.onLog?.(text);
       };
+      const capture = (chunk: Buffer) => appendText(decoder.push(chunk));
       child.stdout?.on('data', capture);
       child.stderr?.on('data', capture);
+      child.on('close', () => appendText(decoder.flush()));
 
       child.on('error', (err) => {
         finish({

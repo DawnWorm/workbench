@@ -9,6 +9,7 @@ import { applyStepVariant } from './step.variant.js';
 import { resolveRuntime } from '../services/runtime.resolver.js';
 import { preflightSteps } from '../services/shell.preflight.js';
 import { materializeInlineCode } from './inline.code.js';
+import { OutputDecoder } from './output.decoder.js';
 
 /** 步骤执行回调，用于驱动前端进度 */
 export interface StepObserver {
@@ -291,14 +292,18 @@ export class PipelineRunner {
       }
 
       let output = '';
-      const capture = (d: Buffer) => {
-        const line = d.toString();
+      const decoder = new OutputDecoder();
+      const appendText = (line: string) => {
+        if (!line) return;
         output += line;
         logStream?.write(line);
         observer?.onLog?.(step, line);
       };
+      const capture = (d: Buffer) => appendText(decoder.push(d));
       child.stdout?.on('data', capture);
       child.stderr?.on('data', capture);
+      // 先于 onStepExit / once 的 close 监听注册，保证残留字节在收尾前冲掉
+      child.on('close', () => appendText(decoder.flush()));
 
       child.on('error', (err) => {
         spawnError = err;
