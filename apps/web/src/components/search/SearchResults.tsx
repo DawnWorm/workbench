@@ -37,15 +37,29 @@ export function SearchResults({
   local,
   handlers,
   pending,
+  visibleCount = 30,
+  hasMore = false,
+  refining = false,
+  onLoadMore,
 }: {
   hits: WorkbenchHit[];
   local: LocalResult;
   handlers: SearchResultHandlers;
   /** 打开类动作进行中的键集合（file:<path> / app:<appId> / openWith:<path>） */
   pending?: ReadonlySet<string>;
+  /** 文件结果当前展示条数（分页） */
+  visibleCount?: number;
+  /** 服务端提示可能还有更多 */
+  hasMore?: boolean;
+  /** 慢路径补齐中：禁用「加载更多」，避免合并后顺序跳动 */
+  refining?: boolean;
+  onLoadMore?: () => void;
 }) {
   const { t } = useI18n();
   const isPending = (key: string) => Boolean(pending?.has(key));
+  const files = local.files.slice(0, visibleCount);
+  // 已达服务端上限（300）时不再显示「加载更多」，只保留「可能还有更多」提示
+  const canLoadMore = visibleCount < local.files.length || (hasMore && (local.limit ?? 0) < 300);
 
   return (
     <>
@@ -152,7 +166,7 @@ export function SearchResults({
             <span className="group-count">{local.files.length}</span>
           </div>
           <div className="search-hit-list">
-            {local.files.map((file) => (
+            {files.map((file) => (
               <div className="search-hit search-hit-static" key={file.path}>
                 <span className="search-hit-icon">
                   {file.kind === 'dir' ? <IconFolder size={18} /> : <IconFile size={18} />}
@@ -204,6 +218,22 @@ export function SearchResults({
                 </span>
               </div>
             ))}
+          </div>
+          <div className="search-more">
+            <span className="field-hint">
+              {t('search.shownCount', { shown: files.length, total: local.files.length })}
+              {hasMore ? t('search.maybeMore') : ''}
+            </span>
+            {canLoadMore && onLoadMore && (
+              <button
+                type="button"
+                className="btn secondary small"
+                disabled={refining}
+                onClick={onLoadMore}
+              >
+                {refining ? t('search.loadingMore') : t('search.loadMore')}
+              </button>
+            )}
           </div>
         </section>
       )}

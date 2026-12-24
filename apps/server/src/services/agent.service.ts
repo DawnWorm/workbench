@@ -169,13 +169,21 @@ export class AgentService {
     });
     const resumeSessionId = req.resumeSessionId ?? ensured.cliSessionId;
 
+    // 上一轮被暂停/中断且 CLI 未上报会话 id 时无从 --resume：
+    // 把已落盘的历史压成一段续接上下文拼进 prompt，避免「暂停后再发消息」丢失前文。
+    const contextReplay =
+      !resumeSessionId && ensured.turn > 1
+        ? this.buildContextReplay(ensured.appSessionId)
+        : undefined;
+    const basePrompt = contextReplay ? `${contextReplay}\n\n[当前问题]\n${req.prompt}` : req.prompt;
+
     // 粘贴图片：落临时文件，并把路径附到 prompt 末尾交给 CLI（claude 可用 Read 查看本地图片）
     const imagePaths = this.persistImages(req.images);
     const promptForCli = imagePaths.length
-      ? `${req.prompt}\n\n[用户随消息附带了 ${imagePaths.length} 张图片，已保存到以下本地路径，请用 Read 工具查看]\n${imagePaths
+      ? `${basePrompt}\n\n[用户随消息附带了 ${imagePaths.length} 张图片，已保存到以下本地路径，请用 Read 工具查看]\n${imagePaths
           .map((p) => `- ${p}`)
           .join('\n')}`
-      : req.prompt;
+      : basePrompt;
 
     const spec = provider.buildChatSpawn(
       { ...req, prompt: promptForCli, model, permissionMode, reasoningEffort, cwd, resumeSessionId },
@@ -231,6 +239,36 @@ export class AgentService {
 
   cancel(sessionId: string): boolean {
     return this.sessions.cancel(sessionId);
+  }
+
+  /**
+   * 从会话库回放最近若干轮问答，压成续接上下文（仅在没有 CLI 会话 id 可续时使用）。
+   * 单条与总条数都做截断，避免 prompt 过大。
+   */
+  private buildContextReplay(appSessionId: string): string | undefined {
+    let rows;
+    try {
+      rows = this.history.messages(appSessionId, { limit: 40 });
+    } catch {
+      return undefined;
+    }
+    const clip = (text: string, max = 600): string => {
+      const one = text.replace(/\s+/g, ' ').trim();
+      return one.length > max ? `${one.slice(0, max)}…` : one;
+    };
+    const lines: string[] = [];
+    for (const row of rows) {
+      const event = row.event;
+      if (event.type === 'user.message' && event.text?.trim()) {
+        lines.push(`用户：${clip(event.text)}`);
+      } else if (event.type === 'message.completed' && event.text?.trim()) {
+        lines.push(`助手：${clip(event.text)}`);
+      }
+    }
+    if (!lines.length) return undefined;
+    return `[上下文续接] 以下是本会话此前的对话记录（仅供你理解上下文，无需复述）：\n${lines
+      .slice(-12)
+      .join('\n')}`;
   }
 
   /** 把粘贴的图片 data URL 写入临时文件，返回本地绝对路径（失败则跳过） */

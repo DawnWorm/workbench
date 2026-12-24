@@ -268,7 +268,7 @@ export function EmbeddedEntityCard({
           {spec.kind === 'tool' ? <IconTools size={15} /> : <IconPipelines size={15} />}
         </span>
         <span className="embed-card-title">{title}</span>
-        <span className="embed-card-kind">
+        <span className={`embed-card-kind kind-${spec.kind}`}>
           {spec.kind === 'tool' ? t('embed.typeTool') : t('embed.typePipeline')}
         </span>
         {entity?.ambiguous && <span className="embed-ambiguous-badge">{t('embed.ambiguousName')}</span>}

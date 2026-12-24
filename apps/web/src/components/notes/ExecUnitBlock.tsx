@@ -36,7 +36,7 @@ function formatElapsed(startedAt?: number, endedAt?: number): string | undefined
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-/** 执行单元：代码 / 实体 + 状态 + 输出折叠区（运行中自动展开） */
+/** 执行单元：代码 / 实体 + 状态 + 折叠区（默认收起，运行中自动展开） */
 export function ExecUnitBlock({ unit, state, noteId, canRun, onRun, onCancel }: ExecUnitBlockProps) {
   const { t } = useI18n();
   const current = state ?? idleState(unit);
@@ -58,8 +58,17 @@ export function ExecUnitBlock({ unit, state, noteId, canRun, onRun, onCancel }: 
       : undefined;
 
   return (
-    <div className={`exec-unit exec-unit-${current.status}`} data-unit-id={unit.id} data-note-id={noteId}>
+    <div className={`exec-unit exec-unit-${current.status} ${open ? 'open' : ''}`} data-unit-id={unit.id} data-note-id={noteId}>
       <div className="exec-unit-head">
+        <button
+          type="button"
+          className="exec-unit-toggle"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          title={open ? t('notes.exec.collapseBlock') : t('notes.exec.expandBlock')}
+        >
+          {open ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
+        </button>
         <span className="exec-unit-label">
           {unit.kind === 'code' ? (
             <span className="exec-lang-badge">{unit.language ?? 'shell'}</span>
@@ -83,44 +92,37 @@ export function ExecUnitBlock({ unit, state, noteId, canRun, onRun, onCancel }: 
             <IconStop size={14} />
           </button>
         )}
-        {(hasOutput || current.error) && (
-          <button
-            type="button"
-            className="icon-btn exec-toggle-btn"
-            title={open ? t('notes.exec.collapseOutput') : t('notes.exec.expandOutput')}
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-          >
-            {open ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
-          </button>
-        )}
       </div>
 
-      {unit.kind === 'code' ? (
-        <CodeBlock text={unit.code ?? ''} className={`language-${unit.language ?? 'shell'}`} />
-      ) : (
-        <EmbeddedEntityCard
-          spec={{
-            kind: unit.kind,
-            id: unit.entityId,
-            name: unit.entityName,
-            executable: false,
-            collapsed: false,
-          }}
-          allowExecute={false}
-        />
-      )}
-
-      {skippedReason && <div className="exec-skip-reason">{skippedReason}</div>}
-
       {open && (
-        <div className="exec-output-wrap">
-          {current.truncated && <div className="exec-truncated">{t('notes.exec.truncated')}</div>}
-          {current.error && <div className="exec-error">{translateSys(current.error)}</div>}
-          {hasOutput ? (
-            <pre className="exec-output">{current.output}</pre>
+        <div className="exec-unit-body">
+          {unit.kind === 'code' ? (
+            <CodeBlock text={unit.code ?? ''} className={`language-${unit.language ?? 'shell'}`} />
           ) : (
-            <div className="field-hint">{t('notes.exec.noOutput')}</div>
+            <EmbeddedEntityCard
+              spec={{
+                kind: unit.kind,
+                id: unit.entityId,
+                name: unit.entityName,
+                executable: false,
+                collapsed: false,
+              }}
+              allowExecute={false}
+            />
+          )}
+
+          {skippedReason && <div className="exec-skip-reason">{skippedReason}</div>}
+
+          {(hasOutput || current.error || running) && (
+            <div className="exec-output-wrap">
+              {current.truncated && <div className="exec-truncated">{t('notes.exec.truncated')}</div>}
+              {current.error && <div className="exec-error">{translateSys(current.error)}</div>}
+              {hasOutput ? (
+                <pre className="exec-output">{current.output}</pre>
+              ) : (
+                <div className="field-hint">{t('notes.exec.noOutput')}</div>
+              )}
+            </div>
           )}
         </div>
       )}

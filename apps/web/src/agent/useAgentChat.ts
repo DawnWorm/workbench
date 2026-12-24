@@ -181,7 +181,7 @@ export function useAgentChat() {
 
   /** 发送一轮（appSessionId / resumeSessionId 自动带上，实现多轮续接） */
   const send = useCallback(
-    async (request: AgentTurnRequest) => {
+    async (request: AgentTurnRequest, opts: { appendUser?: boolean } = {}) => {
       const prompt = request.prompt.trim();
       if (!prompt) return;
 
@@ -193,7 +193,11 @@ export function useAgentChat() {
         .map(dataUrlToImage)
         .filter((img): img is AgentImage => Boolean(img));
       // 只保留最近几条带图消息的图片，避免 base64 图片在长会话里无限堆积
-      setItems((prev) => pruneImages([...prev, userItem(prompt, localImages), pendingItem()]));
+      setItems((prev) => {
+        // 重试时复用上一条用户消息，不重复插入
+        const base = opts.appendUser === false ? prev : [...prev, userItem(prompt, localImages)];
+        return pruneImages([...base, pendingItem()]);
+      });
 
       try {
         const ws = await ensureSocket();
@@ -225,6 +229,25 @@ export function useAgentChat() {
     }
   }, []);
 
+  /** 失败重试：复用最后一条用户消息，清掉上一轮失败留下的尾部块后重新发起 */
+  const retryLast = useCallback(
+    async (extra: Omit<AgentTurnRequest, 'prompt'>) => {
+      const lastUser = [...items].reverse().find((it) => it.kind === 'user');
+      if (!lastUser || lastUser.kind !== 'user') return;
+      // 重发时带上原消息附带的图片（data URL 形态还原）
+      const images = lastUser.images?.map((img) => ({
+        name: 'image',
+        dataUrl: `data:${img.mediaType};base64,${img.data}`,
+      }));
+      setItems((prev) => {
+        const idx = prev.findIndex((it) => it.id === lastUser.id);
+        return idx >= 0 ? prev.slice(0, idx + 1) : prev;
+      });
+      await send({ ...extra, prompt: lastUser.text, images }, { appendUser: false });
+    },
+    [items, send],
+  );
+
   /** 新会话：清空消息并断开续接 */
   const reset = useCallback(() => {
     resumeRef.current = undefined;
@@ -245,9 +268,11 @@ export function useAgentChat() {
     async (summary: AgentSessionSummary): Promise<boolean> => {
       try {
         const res = await agentsApi.sessionMessages(summary.id);
+        // 回放用落盘时间折叠事件（applyEvent 第三参），否则历史消息会全按“现在”打戳：
+        // 时间分隔显示成今天、思考耗时算成「今天 - 昨天」的假长耗时。
         let replayed: ChatItem[] = [];
         for (const row of res.messages) {
-          replayed = applyEvent(replayed, row.event);
+          replayed = applyEvent(replayed, row.event, row.createdAt);
         }
         replayed = replayed.map((item) =>
           item.kind === 'message' || item.kind === 'thinking' ? { ...item, replay: true } : item,
@@ -282,5 +307,5 @@ export function useAgentChat() {
     [],
   );
 
-  return { items, phase, meta, usage, error, send, cancel, reset, loadSession };
+  return { items, phase, meta, usage, error, send, cancel, retryLast, reset, loadSession };
 }

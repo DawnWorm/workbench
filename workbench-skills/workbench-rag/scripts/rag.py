@@ -16,6 +16,9 @@ import wb_api  # noqa: E402
 
 MAX_QUERY_CHARS = 500
 MAX_KEYWORDS = 10
+DEFAULT_TIMEOUT_S = 5.0
+MIN_TIMEOUT_S = 1.0
+MAX_TIMEOUT_S = 30.0
 
 
 def split_csv(value: str | None) -> list[str]:
@@ -51,8 +54,21 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
     if not 1000 <= args.budget <= 32000:
         print("参数错误：--budget 需在 1000–32000 之间", file=sys.stderr)
         return 2
+    timeout_s = float(args.timeout)
+    if not MIN_TIMEOUT_S <= timeout_s <= MAX_TIMEOUT_S:
+        print(
+            f"参数错误：--timeout 需在 {MIN_TIMEOUT_S:g}–{MAX_TIMEOUT_S:g} 秒之间",
+            file=sys.stderr,
+        )
+        return 2
 
-    payload: dict = {"query": query, "topK": args.top, "budgetChars": args.budget}
+    timeout_ms = int(round(timeout_s * 1000))
+    payload: dict = {
+        "query": query,
+        "topK": args.top,
+        "budgetChars": args.budget,
+        "timeBudgetMs": timeout_ms,
+    }
     if keywords:
         payload["keywords"] = keywords
     types = split_csv(args.types)
@@ -61,7 +77,22 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
     dirs = split_csv(args.dirs)
     if dirs:
         payload["dirs"] = dirs
-    emit(wb_api.rag_retrieve(payload))
+
+    result = wb_api.rag_retrieve(payload)
+    attempts = [timeout_ms]
+    # 超时降级：放宽一倍时间再找一次（上限 30s），避免冷索引/大目录直接给出不完整结果
+    if (
+        isinstance(result, dict)
+        and (result.get("degraded") or {}).get("code") == "timed_out"
+        and timeout_ms < int(MAX_TIMEOUT_S * 1000)
+    ):
+        retry_ms = min(int(MAX_TIMEOUT_S * 1000), timeout_ms * 2)
+        payload["timeBudgetMs"] = retry_ms
+        attempts.append(retry_ms)
+        result = wb_api.rag_retrieve(payload)
+    if isinstance(result, dict):
+        result["timeoutsMs"] = attempts
+    emit(result)
     return 0
 
 
@@ -77,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve.add_argument("--keywords", help="关键词，逗号分隔（优先于 query 解析，≤10 项）")
     retrieve.add_argument("--top", type=int, default=8, help="返回分块数（1–50，默认 8）")
     retrieve.add_argument("--budget", type=int, default=8000, help="字符预算（1000–32000，默认 8000）")
+    retrieve.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help=f"检索时间预算（秒，{MIN_TIMEOUT_S:g}–{MAX_TIMEOUT_S:g}，默认 {DEFAULT_TIMEOUT_S:g}；超时会自动放宽一倍重试一次）",
+    )
     retrieve.add_argument("--types", help="文件类型，逗号分隔（text,code,pdf,office,image）")
     retrieve.add_argument("--dirs", help="绝对目录，逗号分隔（默认目录子集）")
     retrieve.add_argument("--json", action="store_true", help="兼容开关：输出始终为 JSON")

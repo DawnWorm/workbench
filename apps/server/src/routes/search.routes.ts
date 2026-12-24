@@ -15,6 +15,7 @@ import {
 import type { SettingsService } from '../services/settings.service.js';
 import type { WorkbenchSearchService } from '../search/workbench.service.js';
 import type { SearchOrchestrator, ContentProviderLike } from '../search/orchestrator.js';
+import { normalizeExts, normalizeSearchLimit } from '../search/orchestrator.js';
 import type { AppProvider } from '../search/app.provider.js';
 import type { SearchLogger } from '../search/logger.js';
 import type { IndexManager } from '../search/index/manager.js';
@@ -99,7 +100,9 @@ export function resolveScope(
     }
     types.push(raw as SearchTypeGroup);
   }
-  return { dirs, types: types.length > 0 ? types : enabledTypes };
+  // 未显式传类型 = 不按类型筛选：这样未归类的扩展名（.doc/.xls/.zip 等）也能按文件名命中，
+  // 而不是因为不属于任何类型组被静默丢弃（用户勾选「全部类型」时应当看到所有匹配文件）
+  return { dirs, types };
 }
 
 export function registerSearchRoutes(
@@ -213,9 +216,13 @@ export function registerSearchRoutes(
       q?: string;
       dirs?: string | string[];
       types?: string | string[];
+      /** 文件后缀收窄（可重复传参，值可含点或逗号分隔） */
+      exts?: string | string[];
       mode?: string;
       /** fast=1：只返回原生索引 / 应用等快结果，不等遍历兜底（前端两段式渲染的第一段） */
       fast?: string;
+      /** 结果上限（默认 30，上限 300）：前端「加载更多」按页放大 */
+      limit?: string;
     };
   }>('/api/search/local', async (req, reply) => {
     const q = req.query.q ?? '';
@@ -227,10 +234,16 @@ export function registerSearchRoutes(
         files: [],
         content: { enabled: false },
         name: {},
+        limit: normalizeSearchLimit(req.query.limit),
+        hasMore: false,
       });
     }
     const { dirs, types } = resolveScope(settings, asArray(req.query.dirs), asArray(req.query.types));
-    const requestedContent = req.query.mode === 'name+content';
+    const exts = normalizeExts(asArray(req.query.exts));
+    const limit = normalizeSearchLimit(req.query.limit);
+    const rawMode = req.query.mode ?? 'name';
+    const contentOnly = rawMode === 'content';
+    const requestedContent = rawMode === 'name+content' || contentOnly;
     const status = statusOf();
     // 门禁与服务端共用同一判定：开关开 + 有可服务索引
     const available = Boolean(deps.content) && contentAvailable(settings.search?.contentEnabled ?? false, status);
@@ -244,8 +257,10 @@ export function registerSearchRoutes(
         terms,
         dirs,
         types,
-        mode: contentEnabled ? 'name+content' : 'name',
+        exts,
+        mode: contentEnabled ? (contentOnly ? 'content' : 'name+content') : 'name',
         fast: req.query.fast === '1',
+        limit,
         signal: controller.signal,
       });
       if (requestedContent && !contentEnabled) {
@@ -259,7 +274,10 @@ export function registerSearchRoutes(
       deps.logger.log({
         q,
         quoted: hasQuotedPhrase(q),
-        advanced: asArray(req.query.dirs).length > 0 || asArray(req.query.types).length > 0,
+        advanced:
+          asArray(req.query.dirs).length > 0 ||
+          asArray(req.query.types).length > 0 ||
+          exts.length > 0,
         hits: {
           workbench: 0,
           apps: result.apps.length,

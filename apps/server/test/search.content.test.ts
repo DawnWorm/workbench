@@ -7,10 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_SEARCH_INDEX_CONFIG, type SearchSettings, type SearchTypeGroup } from '@workbench/shared';
+import { DEFAULT_SEARCH_INDEX_CONFIG, tokenizeForIndex, type SearchSettings, type SearchTypeGroup } from '@workbench/shared';
 import { buildIndex } from '../src/search/index/builder.js';
 import { prescan } from '../src/search/index/manifest.js';
 import { ContentProvider } from '../src/search/content.provider.js';
+import { openIndexDatabase } from '../src/search/index/queries.js';
 import { searchManifestFingerprint } from '../src/search/index-status.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-search-content-'));
@@ -21,6 +22,9 @@ const notesPath = path.join(scope, '工作台笔记.md');
 const codePath = path.join(scope, 'docs', 'search.ts');
 fs.writeFileSync(notesPath, '# 工作台查找\n中文正文内容\nhello search content\n');
 fs.writeFileSync(codePath, "export function searchContent() { return 'needle'; }\n");
+// 图片没有文本层：OCR 开启时进入待识别队列，识别结果落 ocr_texts + files_fts
+const imagePath = path.join(scope, '身份证正面.png');
+fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
 const settings: SearchSettings = {
   defaultDirs: [scope],
@@ -28,7 +32,8 @@ const settings: SearchSettings = {
   autoRefresh: false,
   index: {
     ...DEFAULT_SEARCH_INDEX_CONFIG,
-    typeGroups: ['text', 'code'],
+    typeGroups: ['text', 'code', 'image'],
+    ocr: true,
     excludes: [],
     maxTextBytes: 1024 * 1024,
     maxDocBytes: 10 * 1024 * 1024,
@@ -146,6 +151,36 @@ const pathsOf = (hits: Array<{ path: string }>) => hits.map((h) => h.path).sort(
   assert.equal(result.hits.length, 0);
   assert.equal(result.reason, '内容索引异常，已降级为仅文件名');
   assert.ok(reported, '查询异常已上报');
+}
+
+// ============================================================
+// 7. 图片 OCR：识别文本写入 ocr_texts / files_fts 后可被内容检索命中
+// ============================================================
+{
+  const db = openIndexDatabase(dbPath);
+  const img = db.prepare('SELECT id FROM files WHERE path = ?').get(imagePath) as { id: number } | undefined;
+  assert.ok(img, '图片已进入索引清单');
+  const ocrText = '身份证正面 姓名 饶晓宾 号码 3301';
+  db.prepare('INSERT OR REPLACE INTO ocr_texts(file_id, text, pages_done, created_at) VALUES(?, ?, ?, ?)').run(
+    img!.id,
+    ocrText,
+    1,
+    Date.now(),
+  );
+  db.prepare('DELETE FROM files_fts WHERE rowid = ?').run(img!.id);
+  db.prepare('INSERT INTO files_fts(rowid, body) VALUES(?, ?)').run(img!.id, tokenizeForIndex(ocrText).join(' '));
+  db.prepare("UPDATE files SET state = 'ocr_done' WHERE id = ?").run(img!.id);
+  db.close();
+
+  const provider = makeProvider();
+  const byOcr = await search(provider, [{ text: '身份证', phrase: true }]);
+  assert.deepEqual(pathsOf(byOcr.hits), [imagePath], 'OCR 文本命中图片文件');
+  const hit = byOcr.hits[0];
+  assert.equal(hit.matchedBy, 'ocr', '命中来源标记为 OCR');
+  assert.ok(hit.snippet?.text.includes('身份证'), '片段取自 OCR 文本');
+
+  const miss = await search(provider, [{ text: '银行卡', phrase: true }]);
+  assert.equal(miss.hits.length, 0, 'OCR 文本未包含的关键词不命中');
 }
 
 console.log('search.content.test.ts: OK');

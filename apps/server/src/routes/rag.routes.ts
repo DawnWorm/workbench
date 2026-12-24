@@ -2,9 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import {
   RAG_DEFAULT_BUDGET_CHARS,
   RAG_DEFAULT_MAX_PER_DOC,
+  RAG_DEFAULT_TIME_BUDGET_MS,
   RAG_DEFAULT_TOP_K,
   RAG_MAX_KEYWORDS,
   RAG_MAX_QUERY_CHARS,
+  RAG_MAX_TIME_BUDGET_MS,
+  RAG_MIN_TIME_BUDGET_MS,
   type RagRetrieveRequest,
 } from '@workbench/shared';
 import { AppError } from '../errors.js';
@@ -69,14 +72,26 @@ export function registerRagRoutes(
     const topK = asInteger(body.topK, RAG_DEFAULT_TOP_K, 1, 50, 'topK');
     const budgetChars = asInteger(body.budgetChars, RAG_DEFAULT_BUDGET_CHARS, 1000, 32000, 'budgetChars');
     const maxPerDoc = asInteger(body.maxPerDoc, RAG_DEFAULT_MAX_PER_DOC, 1, 5, 'maxPerDoc');
+    const timeBudgetMs = asInteger(
+      body.timeBudgetMs,
+      RAG_DEFAULT_TIME_BUDGET_MS,
+      RAG_MIN_TIME_BUDGET_MS,
+      RAG_MAX_TIME_BUDGET_MS,
+      'timeBudgetMs',
+    );
     const dirs = asStringArray(body.dirs, 'dirs', 50);
-    const types = asStringArray(body.types, 'types', 5);
+    const requestedTypes = asStringArray(body.types, 'types', 5);
     const includeNotes = asBoolean(body.includeNotes, true, 'includeNotes');
     const includeOcr = asBoolean(body.includeOcr, true, 'includeOcr');
 
     let scope: ReturnType<typeof resolveScope>;
     try {
-      scope = resolveScope(deps.settings.get(), dirs, types);
+      const settings = deps.settings.get();
+      // 未显式传类型时按「已启用的索引类型」检索：
+      // RAG 只查已建索引的文件，空类型会被服务层判为 scope_empty（技能默认不传 --types）。
+      const types =
+        requestedTypes.length > 0 ? requestedTypes : (settings.search?.index.typeGroups ?? []);
+      scope = resolveScope(settings, dirs, types);
     } catch (err) {
       throw new AppError('INVALID_SCOPE', (err as Error).message, 400);
     }
@@ -87,6 +102,7 @@ export function registerRagRoutes(
       topK,
       budgetChars,
       maxPerDoc,
+      timeBudgetMs,
       dirs: scope.dirs,
       types: scope.types,
       includeNotes,

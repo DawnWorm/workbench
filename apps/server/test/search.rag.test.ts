@@ -368,4 +368,35 @@ const rag = makeService();
   assert.equal(ok.dirs.length, 1);
 }
 
+// 4.9 多概念关键词：OR 兜底后允许只命中部分关键词（与检索页单关键词结果对齐）
+{
+  const termsFile = path.join(scope, 'docs', 'contract-terms.md');
+  const termsText = '# 合同条款\n\n本条款自签署之日起生效，变更需双方书面确认。\n';
+  fs.writeFileSync(termsFile, termsText);
+  const db = openIndexDatabase(dbPath);
+  ensureSchema(db);
+  insertRow(db, {
+    file: termsFile,
+    name: 'contract-terms.md',
+    kind: 'text',
+    state: 'indexed',
+    text: termsText,
+  });
+  db.close();
+
+  const result = await rag.retrieve(
+    {
+      query: '电子协议条款相关的知识',
+      keywords: ['电子', '协议', '条款'],
+      includeNotes: false,
+      includeOcr: false,
+    },
+    { dirs: [scope], types: ['text', 'code'] },
+  );
+  assert.equal(result.plan.mode, 'any', '无同时含全部关键词的文档时降级为 OR');
+  const chunk = result.chunks.find((item) => item.path === termsFile);
+  assert.ok(chunk, '只含部分关键词的文档仍被召回（不再被覆盖度过半门槛滤掉）');
+  assert.deepEqual(chunk?.matchedTerms, ['条款'], 'matchedTerms 标注实际命中的子词');
+}
+
 console.log('search.rag.test.ts: OK');

@@ -15,10 +15,11 @@ import {
   rankFileHitList,
   scoreFileHit,
 } from '../src/search/rank.js';
-import { SearchOrchestrator, type ContentProviderLike } from '../src/search/orchestrator.js';
+import { SearchOrchestrator, normalizeExts, type ContentProviderLike } from '../src/search/orchestrator.js';
 import { AppProvider } from '../src/search/app.provider.js';
 import type { InstalledApp, PlatformAdapter } from '../src/platform/adapter.js';
 import type { NativeNameProvider } from '../src/search/native-name.provider.js';
+import { decodeOutput } from '../src/search/native-name.provider.js';
 import type { WalkNameProvider } from '../src/search/walk-name.provider.js';
 
 const throwsAsync = async (fn: () => Promise<unknown>, label: string) => {
@@ -235,6 +236,8 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   assert.equal(nameOnly.name.truncated, true);
   assert.equal(nameOnly.name.timedOut, false);
   assert.deepEqual(nameOnly.apps.map((a) => a.appId), ['app-1']);
+  assert.equal(nameOnly.limit, 30, '默认结果上限为 30');
+  assert.equal(nameOnly.hasMore, true, '遍历被截断时提示可能还有更多');
 
   // 原生索引可用时：不再等待全盘遍历兜底（否则 30s 级延迟会拖慢整体响应）
   const nativeReadyOrch = new SearchOrchestrator({
@@ -294,6 +297,126 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   assert.equal(survived.files.length, 1);
   assert.equal(survived.name.timedOut, true, '原生源失败按超时降级');
   assert.equal(survived.content.enabled, false, '未接入内容源时强制仅文件名');
+
+  // limit 缩放：传 120 时各上游按比例多取（native 240 / walk 480 / content 120）
+  const seen = { native: 0, walk: 0, content: 0 };
+  const quotaOrch = new SearchOrchestrator({
+    apps: { search: async () => [] } as unknown as import('../src/search/app.provider.js').AppProvider,
+    native: {
+      available: async () => ({ ok: false }),
+      search: async (_dirs: string[], _terms: string[], opts: { limit: number }) => {
+        seen.native = opts.limit;
+        return { hits: [], timedOut: false };
+      },
+    } as unknown as NativeNameProvider,
+    walk: {
+      search: async (_dirs: string[], _terms: string[], opts: { limit: number }) => {
+        seen.walk = opts.limit;
+        return { hits: [], truncated: false, timedOut: false };
+      },
+    } as unknown as WalkNameProvider,
+    content: {
+      search: async (ctx: { limit?: number }) => {
+        seen.content = ctx.limit ?? 0;
+        return { hits: [] };
+      },
+    },
+  });
+  const big = await quotaOrch.search({
+    terms: [{ text: 'notes', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text'],
+    mode: 'name+content',
+    limit: 120,
+    signal,
+  });
+  assert.equal(big.limit, 120);
+  assert.equal(big.hasMore, false, '未达上限且未截断时不提示更多');
+  assert.deepEqual(seen, { native: 240, walk: 480, content: 120 }, '上游配额随结果上限缩放');
+}
+
+// ============================================================
+// 4.1 扩展名收窄：归一化 + 按后缀过滤（文件名 / 内容 / 应用互不影响）
+// ============================================================
+{
+  assert.deepEqual(
+    normalizeExts(['.JAVA', 'java', ' .sql ', 'txt,doc', '']),
+    ['java', 'sql', 'txt', 'doc'],
+    '去点、小写、逗号拆分、去重',
+  );
+  assert.deepEqual(normalizeExts(['bad/name', 'a.b.c', '中文', '.']), [], '非法后缀被丢弃');
+
+  const appsFake = {
+    search: async () => [
+      { source: 'app', appId: 'app-1', name: 'Editor', path: '/scope/editor.exe', score: 900, actions: ['open', 'reveal'] },
+    ],
+  } as unknown as import('../src/search/app.provider.js').AppProvider;
+  const nativeFake = {
+    available: async () => ({ ok: false }),
+    search: async () => ({
+      hits: [
+        fileHit({ path: '/scope/A.java', name: 'A.java' }),
+        fileHit({ path: '/scope/B.sql', name: 'B.sql' }),
+        fileHit({ path: '/scope/C.md', name: 'C.md' }),
+        fileHit({ path: '/scope/D.doc', name: 'D.doc' }),
+      ],
+      timedOut: false,
+    }),
+  } as unknown as NativeNameProvider;
+  let contentExts: string[] | undefined;
+  const orch = new SearchOrchestrator({
+    apps: appsFake,
+    native: nativeFake,
+    walk: { search: async () => ({ hits: [], truncated: false, timedOut: false }) } as unknown as WalkNameProvider,
+    content: {
+      search: async (ctx: { exts?: string[] }) => {
+        contentExts = ctx.exts;
+        return { hits: [fileHit({ path: '/scope/B.sql', name: 'B.sql', matchedBy: 'content' })] };
+      },
+    },
+  });
+  const signal = new AbortController().signal;
+
+  const noExt = await orch.search({
+    terms: [{ text: 'x', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text', 'code'],
+    mode: 'name',
+    signal,
+  });
+  assert.deepEqual(noExt.files.map((f) => f.name).sort(), ['A.java', 'B.sql', 'C.md', 'D.doc'], '不传后缀时不过滤');
+
+  const javaOnly = await orch.search({
+    terms: [{ text: 'x', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text', 'code'],
+    exts: ['java'],
+    mode: 'name',
+    signal,
+  });
+  assert.deepEqual(javaOnly.files.map((f) => f.name), ['A.java'], '仅保留指定后缀');
+
+  const multi = await orch.search({
+    terms: [{ text: 'x', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text', 'code'],
+    exts: ['java', 'doc'],
+    mode: 'name',
+    signal,
+  });
+  assert.deepEqual(multi.files.map((f) => f.name).sort(), ['A.java', 'D.doc'], '多后缀 OR 关系（.doc 也能命中）');
+  assert.deepEqual(multi.apps.map((a) => a.appId), ['app-1'], '应用结果不受后缀过滤影响');
+
+  const withContent = await orch.search({
+    terms: [{ text: 'x', phrase: false }],
+    dirs: ['/scope'],
+    types: ['text', 'code'],
+    exts: ['sql'],
+    mode: 'name+content',
+    signal,
+  });
+  assert.deepEqual(contentExts, ['sql'], '后缀下推给内容 Provider');
+  assert.deepEqual(withContent.files.map((f) => f.name), ['B.sql'], '内容命中也按后缀过滤');
 }
 
 // ============================================================
@@ -346,6 +469,16 @@ function fileHit(patch: Partial<LocalFileHit> & Pick<LocalFileHit, 'path' | 'nam
   const ranked = await provider.search([{ text: 'music', allowPinyin: false }]);
   assert.equal(ranked[0].appId, 'music');
   assert.ok(ranked[0].score >= 760);
+}
+
+// ============================================================
+// 6. 命令行输出解码：GBK（中文 Windows 控制台代码页）兜底
+// ============================================================
+{
+  // 「工作台」的 GBK 编码；中文 Windows 下 es.exe 输出为 GBK，按 UTF-8 解码会变乱码
+  const gbk = Buffer.from([0xb9, 0xa4, 0xd7, 0xf7, 0xcc, 0xa8]);
+  assert.equal(decodeOutput(gbk), '工作台');
+  assert.equal(decodeOutput(Buffer.from('工作台', 'utf8')), '工作台');
 }
 
 console.log('search.local.test.ts: OK');

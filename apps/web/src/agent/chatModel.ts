@@ -118,14 +118,14 @@ function dropPending(items: ChatItem[]): ChatItem[] {
     : items;
 }
 
-/** 用户消息（本地先插一条，避免等后端回显） */
-export function userItem(text: string, images?: AgentImage[]): ChatItem {
+/** 用户消息（本地先插一条，避免等后端回显）；`at` 供历史回放传入落盘时间 */
+export function userItem(text: string, images?: AgentImage[], at = Date.now()): ChatItem {
   return {
     kind: 'user',
     id: nextId('user'),
     text,
     images: images && images.length ? images : undefined,
-    at: Date.now(),
+    at,
   };
 }
 
@@ -142,10 +142,9 @@ export function finalizeStreaming(items: ChatItem[], at = Date.now()): ChatItem[
   return changed ? next : items;
 }
 
-/** 把一条事件折叠进列表；找不到对应目标时降级追加，绝不丢信息 */
-export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[] {
-  const at = Date.now();
-
+/** 把一条事件折叠进列表；找不到对应目标时降级追加，绝不丢信息。
+ *  `at` 默认取当前时刻；历史回放时传入落盘时间，保证时间戳与耗时计算一致。 */
+export function applyEvent(items: ChatItem[], event: AgentChatEvent, at = Date.now()): ChatItem[] {
   // 首个可见内容到达 → 撤掉等待动画（raw/log/session 等元信息不算）
   const contentEvent =
     event.type.startsWith('message.') ||
@@ -164,7 +163,7 @@ export function applyEvent(items: ChatItem[], event: AgentChatEvent): ChatItem[]
 
   switch (event.type) {
     case 'user.message':
-      return [...base, userItem(event.text)];
+      return [...base, userItem(event.text, undefined, at)];
 
     case 'message.delta':
     case 'message.completed': {

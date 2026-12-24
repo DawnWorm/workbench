@@ -1,4 +1,4 @@
-import type { AgentCapabilities, AgentModelList, AgentModelOption, AgentSlashCommand } from '@workbench/shared';
+import type { AgentCapabilities, AgentModelList, AgentModelOption, AgentSlashCommand, AgentTurnRequest } from '@workbench/shared';
 import { CodexCompatibleProvider } from '../base/codex-compatible.base.js';
 import { runProbeCommand } from '../base/exec.resolver.js';
 import type { AgentPermissionDefinition, OptionsContext } from '../types.js';
@@ -84,6 +84,11 @@ export class CodexProvider extends CodexCompatibleProvider {
 
   protected resumeHeadArgs(): string[] {
     return ['exec', 'resume'];
+  }
+
+  /** 续接时带上本次选择的模型（codex exec resume 支持 -m），否则历史会话切换模型不生效 */
+  protected resumeExtraArgs(req: AgentTurnRequest): string[] {
+    return req.model ? ['-m', req.model] : [];
   }
 
   /** 模型清单：codex debug models --bundled（不联网，输出 JSON 目录） */

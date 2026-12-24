@@ -121,10 +121,7 @@ export function EntityReadonly({ entity }: { entity: EmbedEntity }) {
                 <div className="embed-scripts">
                   {step.scripts.map((script) =>
                     script.source === 'inline' ? (
-                      <div className="embed-script-block" key={script.id}>
-                        <div className="embed-script-label">{script.label || '—'}</div>
-                        <CodeBlock text={script.step?.command || ''} />
-                      </div>
+                      <InlineScript script={script} key={script.id} />
                     ) : (
                       <ReferencedScript script={script} key={script.id} />
                     ),
@@ -136,6 +133,31 @@ export function EntityReadonly({ entity }: { entity: EmbedEntity }) {
         </ol>
       )}
     </section>
+  );
+}
+
+/** 自定义（内联）脚本：默认折叠，避免长代码把笔记正文挤走 */
+function InlineScript({ script }: { script: PipelineScript }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const command = script.step?.command?.trim() ?? '';
+  return (
+    <div className={`embed-script-block custom ${open ? 'open' : ''}`}>
+      <button className="embed-script-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        {open ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
+        <span className="embed-script-label">{script.label || '—'}</span>
+        <span className="embed-script-tag custom">{t('embed.scriptCustom')}</span>
+      </button>
+      {open && (
+        <div className="embed-script-body">
+          {command ? (
+            <CodeBlock text={command} />
+          ) : (
+            <div className="embed-card-empty">{t('embed.noScripts')}</div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -165,11 +187,11 @@ function ReferencedScript({ script }: { script: PipelineScript }) {
   }, [script.toolId]);
 
   return (
-    <div className={`embed-ref-script ${open ? 'open' : ''}`}>
+    <div className={`embed-ref-script script-tool ${open ? 'open' : ''}`}>
       <button className="embed-ref-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         {open ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
         <span className="embed-ref-name">{script.label || '—'}</span>
-        <span className="embed-ref-tag">{t('embed.referencedTool')}</span>
+        <span className="embed-ref-tag script-tool">{t('embed.referencedTool')}</span>
       </button>
       {open && (
         <div className="embed-ref-body">

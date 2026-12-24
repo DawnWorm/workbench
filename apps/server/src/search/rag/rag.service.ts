@@ -38,6 +38,8 @@ const MAX_DOC_FILES = 5;
 const MAX_OCR_FILES = 10;
 const MAX_NOTES = 500;
 const MAX_NOTE_BODY_CHARS = 200_000;
+/** 查询本身耗尽预算时，为回读保留的最小时间（毫秒） */
+const MIN_READBACK_MS = 1200;
 
 export interface RagScope {
   dirs: string[];
@@ -91,7 +93,8 @@ export class RagService {
 
   async retrieve(req: RagRetrieveRequest, scope: RagScope): Promise<RagRetrieveResponse> {
     const started = Date.now();
-    const deadline = started + (this.deps.timeBudgetMs ?? RAG_DEFAULT_TIME_BUDGET_MS);
+    const timeBudgetMs = req.timeBudgetMs ?? this.deps.timeBudgetMs ?? RAG_DEFAULT_TIME_BUDGET_MS;
+    const deadline = started + timeBudgetMs;
     const settings = withSearchDefaults(this.deps.settings.get());
     const topK = req.topK ?? RAG_DEFAULT_TOP_K;
     const budgetChars = req.budgetChars ?? RAG_DEFAULT_BUDGET_CHARS;
@@ -147,6 +150,19 @@ export class RagService {
       }
       plan.mode = usedFallback ? 'any' : 'all';
 
+      // FTS 查询（大索引冷启动）可能吃掉整个时间预算：至少留出最小回读时间，
+      // 避免出现「候选很多但 0 分块 + timed_out」的假空结果。
+      // 预算非正（测试哨兵）时不延长，保持超时语义。
+      const readDeadline =
+        deadline > started ? Math.max(deadline, Date.now() + MIN_READBACK_MS) : deadline;
+
+      // 覆盖度门槛：严格 AND 时要求命中过半子词；OR 兜底（mode=any）时只要求命中任意一个。
+      // 否则多概念关键词（如 电子/协议/条款）会把「只含条款」的文档全部滤掉，
+      // 与检索页按单关键词能查到的结果不一致。
+      const minCoverage = plan.mode === 'any' ? 1 / plan.subterms.length : 0.5;
+      const passCoverage = (coverage: number): boolean =>
+        plan.subterms.length <= 1 || coverage + 1e-9 >= minCoverage;
+
       const deduped = this.dedupeByDoc(rows);
       const normalize = normalizeBm25(deduped.map((row) => row.rank));
       const selected = this.selectReadbackRows(deduped, includeOcr);
@@ -160,7 +176,7 @@ export class RagService {
       let timedOut = false;
 
       const processRow = async (row: CandidateRow): Promise<void> => {
-        if (Date.now() > deadline) {
+        if (Date.now() > readDeadline) {
           timedOut = true;
           return;
         }
@@ -193,7 +209,7 @@ export class RagService {
             bm25Norm,
             subterms: plan.subterms,
           });
-          if (plan.subterms.length > 1 && scored.coverage < 0.5) return;
+          if (!passCoverage(scored.coverage)) return;
           items.push({
             docKey: row.path,
             score: scored.score,
@@ -230,7 +246,7 @@ export class RagService {
       if (includeNotes && this.deps.notes) {
         const summaries = this.deps.notes.list().slice(0, MAX_NOTES);
         for (const summary of summaries) {
-          if (Date.now() > deadline) {
+          if (Date.now() > readDeadline) {
             timedOut = true;
             break;
           }
@@ -244,7 +260,7 @@ export class RagService {
           if (!body.trim()) continue;
           const bodyCoverage = coverageOf(body.toLowerCase(), plan.subterms);
           if (bodyCoverage === 0) continue;
-          if (plan.subterms.length > 1 && bodyCoverage < 0.5) continue;
+          if (!passCoverage(bodyCoverage)) continue;
           noteSummaries.set(summary.id, summary);
           const docKey = `note:${summary.id}`;
           chunkText('text', body).forEach((draft, index) => {
@@ -254,7 +270,7 @@ export class RagService {
               bm25Norm: 0.5,
               subterms: plan.subterms,
             });
-            if (plan.subterms.length > 1 && scored.coverage < 0.5) return;
+            if (!passCoverage(scored.coverage)) return;
             items.push({
               docKey,
               score: scored.score,

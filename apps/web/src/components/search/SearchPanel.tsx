@@ -118,7 +118,9 @@ export function SearchPanel({
   const filterCount =
     search.advanced.dirs.length +
     search.advanced.types.length +
-    (search.advanced.mode === 'name' ? 1 : 0);
+    search.advanced.exts.length +
+    (search.advanced.scope !== 'all' ? 1 : 0) +
+    (search.advanced.mode !== 'name+content' ? 1 : 0);
 
   return (
     <div className="search-panel">
@@ -265,7 +267,16 @@ export function SearchPanel({
       ) : (
         <>
           {search.refining && <div className="field-hint search-refining">{t('search.refiningHint')}</div>}
-          <SearchResults hits={search.hits} local={search.local} handlers={handlers} pending={pending} />
+          <SearchResults
+            hits={search.hits}
+            local={search.local}
+            handlers={handlers}
+            pending={pending}
+            visibleCount={search.visibleCount}
+            hasMore={search.hasMore}
+            refining={search.refining}
+            onLoadMore={search.loadMore}
+          />
         </>
       )}
 

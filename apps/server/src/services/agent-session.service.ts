@@ -104,6 +104,8 @@ export class AgentSessionHistoryService {
 
     let buffer: AppendRow[] = [];
     let lastMessageText = '';
+    /** 已落库的 CLI 会话 id，避免每个事件都重复写索引 */
+    let persistedCliId: string | undefined;
 
     const flush = (): void => {
       if (!buffer.length) return;
@@ -136,6 +138,15 @@ export class AgentSessionHistoryService {
     ]);
 
     const onEvent = ({ event }: { seq: number; event: AgentChatEvent }): void => {
+      // CLI 一上报会话 id 就落索引：本轮即使随后被暂停/取消，下一轮也能 --resume 续接上下文
+      if (event.type === 'session.started' && event.sessionId && event.sessionId !== persistedCliId) {
+        persistedCliId = event.sessionId;
+        try {
+          this.index.touchAgentSession(ctx.appSessionId, { cliSessionId: event.sessionId });
+        } catch {
+          /* 索引刷新失败不影响聊天 */
+        }
+      }
       if (!PERSISTED.has(event.type)) return;
       // 图片 base64 体积大，不落盘（历史重放不含图片，避免会话库膨胀）
       const persisted: AgentChatEvent =

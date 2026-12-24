@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   AgentAvailability,
@@ -17,6 +17,7 @@ import { useAgentChat } from '../agent/useAgentChat';
 import { onApplyAgentSettings } from '../agent/agentSettingsBus';
 import { ChatItemView } from '../components/agent/ChatItemView';
 import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
+import { notify } from '../components/NoticeHost';
 import { useI18n, type Translate } from '../i18n';
 import {
   IconAgent,
@@ -24,6 +25,7 @@ import {
   IconFolder,
   IconHistory,
   IconPlus,
+  IconRefresh,
   IconSend,
   IconSettings,
   IconStop,
@@ -59,6 +61,30 @@ function relativeTime(ts: number, t: Translate): string {
   if (diff < 86_400_000) return t('agent.timeHours', { n: Math.floor(diff / 3_600_000) });
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+/** 相邻消息超过该间隔才插入时间分隔（微信式：默认不打扰） */
+const TIME_SEP_GAP_MS = 5 * 60 * 1000;
+
+/** 微信式消息时间：今天 HH:mm / 昨天 HH:mm / 前天 HH:mm / M月D日 HH:mm / YYYY年M月D日 HH:mm */
+function formatChatTime(ts: number, t: Translate): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000);
+  if (days <= 0) return hm;
+  if (days === 1) return `${t('agent.timeYesterday')} ${hm}`;
+  if (days === 2) return `${t('agent.timeDayBefore')} ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${t('agent.timeMonthDay', { month: d.getMonth() + 1, day: d.getDate() })} ${hm}`;
+  }
+  return `${t('agent.timeFullDate', {
+    year: d.getFullYear(),
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+  })} ${hm}`;
 }
 
 /** 问题预览：压成单行并截断（改变传入的文案以实现国际化） */
@@ -119,7 +145,7 @@ export function AgentPage() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
-  const { items, phase, meta, usage, error, send, cancel, reset, loadSession } = useAgentChat();
+  const { items, phase, meta, usage, error, send, cancel, retryLast, reset, loadSession } = useAgentChat();
   const listRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const runStartRef = useRef<number | null>(null);
@@ -502,6 +528,44 @@ export function AgentPage() {
     }
   };
 
+  /** 复制单条消息文本（用户 / 助手） */
+  const copyMessage = useCallback(
+    (text: string) => {
+      if (!text) return;
+      void navigator.clipboard?.writeText(text).then(
+        () => notify(t('agent.copied'), 'success'),
+        () => notify(t('agent.copyFailed'), 'error'),
+      );
+    },
+    [t],
+  );
+
+  /** 把用户消息回填到发送框，便于修改后重发 */
+  const editUserMessage = useCallback((text: string) => {
+    setInput(text);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      el?.focus();
+      el?.setSelectionRange(text.length, text.length);
+    });
+  }, []);
+
+  /** 失败重试：复用最后一条用户消息重新发起 */
+  const retryTurn = useCallback(() => {
+    void retryLast({
+      agentId: selectedId,
+      model: model || undefined,
+      permissionMode: permission || undefined,
+      cwd,
+    });
+  }, [retryLast, selectedId, model, permission, cwd]);
+
+  /** 本轮失败时，把重试入口挂在最后一条助手消息 / 错误块上 */
+  const retryableId =
+    phase === 'error'
+      ? [...items].reverse().find((it) => it.kind === 'error' || it.kind === 'message')?.id
+      : undefined;
+
   /** 插入 @ 触发文件引用（/mention） */
   const insertAtSign = () => {
     const next = `${input}${input && !input.endsWith(' ') ? ' ' : ''}@`;
@@ -722,7 +786,27 @@ export function AgentPage() {
             )}
           </div>
         ) : (
-          items.map((item) => <ChatItemView key={item.id} item={item} />)
+          items.map((item, index) => {
+            const prev = index > 0 ? items[index - 1] : undefined;
+            // 微信式：只在用户消息上方显示时间，且首条或与上一条间隔超过 5 分钟才显示
+            const showTime =
+              item.kind === 'user' && (!prev || item.at - prev.at >= TIME_SEP_GAP_MS);
+            return (
+              <Fragment key={item.id}>
+                {showTime && (
+                  <div className="agent-time-sep">
+                    <span>{formatChatTime(item.at, t)}</span>
+                  </div>
+                )}
+                <ChatItemView
+                  item={item}
+                  onCopy={copyMessage}
+                  onEditUser={item.kind === 'user' ? editUserMessage : undefined}
+                  onRetry={item.id === retryableId ? retryTurn : undefined}
+                />
+              </Fragment>
+            );
+          })
         )}
 
         {error && <div className="agent-block agent-error">{error}</div>}

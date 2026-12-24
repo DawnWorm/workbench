@@ -9,6 +9,20 @@ import { isWithin } from './paths.js';
 
 type EngineKind = 'mdfind' | 'plocate' | 'tracker3' | 'recollq' | 'es';
 
+/**
+ * 解码命令行输出：优先 UTF-8；若出现替换字符（子进程控制台代码页为 GBK 时会输出 GBK），
+ * 按 GBK 重新解码，避免中文路径变乱码后被 statSync 全部丢弃。
+ */
+export function decodeOutput(buf: Buffer): string {
+  const utf8 = buf.toString('utf8');
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try {
+    return new TextDecoder('gbk').decode(buf);
+  } catch {
+    return utf8;
+  }
+}
+
 function runCommand(
   cmd: string,
   args: string[],
@@ -17,7 +31,7 @@ function runCommand(
 ): Promise<{ stdout: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
+    const chunks: Buffer[] = [];
     let done = false;
     const finish = (timedOut: boolean) => {
       if (done) return;
@@ -27,11 +41,11 @@ function runCommand(
       } catch {
         /* ignore */
       }
-      resolve({ stdout: out, timedOut });
+      resolve({ stdout: decodeOutput(Buffer.concat(chunks)), timedOut });
     };
     const timer = setTimeout(() => finish(true), Math.max(50, timeoutMs));
     child.stdout?.on('data', (d: Buffer) => {
-      out += d.toString();
+      chunks.push(d);
     });
     child.on('error', () => {
       clearTimeout(timer);
@@ -133,7 +147,9 @@ export class NativeNameProvider {
         }
       }
     } else if (engine.kind === 'es') {
-      // Everything CLI：按目录分别查询，-path 限定范围，显著减少结果集与耗时
+      // Everything CLI：按目录分别查询，-path 限定范围，显著减少结果集与耗时。
+      // 注意：es.exe 1.1.x 不支持 -utf8（会打印用法并退出），中文系统下其输出跟随
+      // 控制台代码页（GBK），由 runCommand 的解码兜底按 GBK 还原。
       const results = await Promise.all(
         dirs.map((dir) =>
           runCommand(
@@ -147,7 +163,7 @@ export class NativeNameProvider {
       for (const r of results) {
         if (r.timedOut) timedOut = true;
         for (const line of r.stdout.split('\n')) {
-          const p = line.trim();
+          const p = line.trim().replace(/^\uFEFF/, '');
           if (p) paths.add(p);
         }
       }

@@ -24,7 +24,11 @@ export type RagDegradedCode =
 export const RAG_DEFAULT_TOP_K = 8;
 export const RAG_DEFAULT_BUDGET_CHARS = 8000;
 export const RAG_DEFAULT_MAX_PER_DOC = 3;
-export const RAG_DEFAULT_TIME_BUDGET_MS = 1500;
+/** 默认总时间预算：大索引冷查询可能要 1–2s，留到 4.5s 再判超时 */
+export const RAG_DEFAULT_TIME_BUDGET_MS = 4500;
+/** 请求级时间预算范围（技能 --timeout 透传） */
+export const RAG_MIN_TIME_BUDGET_MS = 1000;
+export const RAG_MAX_TIME_BUDGET_MS = 30000;
 
 /** 查询与关键词上限（contracts §1） */
 export const RAG_MAX_QUERY_CHARS = 500;
@@ -44,6 +48,8 @@ export interface RagRetrieveRequest {
   budgetChars?: number;
   /** 1–5，默认 3 */
   maxPerDoc?: number;
+  /** 本次总时间预算（毫秒，1000–30000），缺省用服务端默认 4500 */
+  timeBudgetMs?: number;
   /** 绝对路径，默认目录子集 */
   dirs?: string[];
   /** 已启用类型子集 */
