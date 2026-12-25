@@ -37,6 +37,7 @@ import { NoteFileService } from './services/note.file.service.js';
 import { NoteAssetService } from './services/note.asset.service.js';
 import { NotebookService } from './services/notebook.service.js';
 import { NoteService } from './services/note.service.js';
+import { NoteDependencyService } from './services/note.dependency.service.js';
 import { NoteKernelService } from './services/note.kernel.service.js';
 import { NoteExecService } from './services/note.exec.service.js';
 import { createNoteExecOverride } from './services/note.exec.runtime.js';
@@ -101,6 +102,13 @@ async function main(): Promise<void> {
   });
 
   await app.register(websocket);
+
+  // 笔记导入解包：ZIP 原始字节请求体（application/zip / application/octet-stream → Buffer）
+  app.addContentTypeParser(
+    ['application/zip', 'application/octet-stream'],
+    { parseAs: 'buffer', bodyLimit: 70 * 1024 * 1024 },
+    (_req, body, done) => done(null, body),
+  );
 
   // 依赖组装（手动注入，无框架魔法）
   const store = new Store(config.dataDir);
@@ -206,6 +214,9 @@ async function main(): Promise<void> {
   pipelineKinds.register(createBookmarkKindHandler());
   const pipelineScriptRunner = new PipelineScriptRunner(platform);
   const pipelineService = new PipelineService(store, toolService, pipelineKinds, settingsService, pipelineLogRoot);
+  // 笔记转移依赖：收集/冲突/落地/引用改写（注入 NoteService，避免其直接依赖工具/流水线服务）
+  const noteDependency = new NoteDependencyService(store, toolService, pipelineService);
+  noteService.setDependencyResolver(noteDependency);
   const pipelineRuns = new PipelineRunService({
     store,
     pipelines: pipelineService,
@@ -307,7 +318,7 @@ async function main(): Promise<void> {
   registerModuleRoutes(app, moduleService, processManager, backups);
   registerToolRoutes(app, toolService, toolExecutor, toolBatch, toolRuns, backups);
   registerNotebookRoutes(app, notebookService, backups);
-  registerNoteRoutes(app, noteService, noteAssetService, notebookService, noteExec, backups);
+  registerNoteRoutes(app, noteService, noteDependency, noteAssetService, notebookService, noteExec, backups);
   registerExternalNoteRoutes(app, externalNotes);
   registerPipelineRoutes(app, pipelineService, pipelineRuns, pipelinePreview, backups);
   registerBackupRoutes(app, backups, {

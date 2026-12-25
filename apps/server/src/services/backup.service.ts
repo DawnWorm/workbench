@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  BackupBatchDeleteResult,
   BackupKind,
   BackupListResult,
   BackupRecord,
@@ -120,6 +121,29 @@ export class BackupService {
     const { target } = this.resolveName(file);
     if (!fs.existsSync(target)) throw new NotFoundError('sys:backupNotFound');
     fs.unlinkSync(target);
+  }
+
+  /**
+   * 批量永久删除备份文件。
+   * 先对去重后的全部文件名做合法性校验（任一非法即抛 sys:backupInvalid，不删除任何文件），
+   * 校验通过后逐个删除；已不存在的条目计入 missing，保证重复提交幂等。
+   */
+  removeMany(files: string[]): BackupBatchDeleteResult {
+    if (!Array.isArray(files)) throw new ValidationError('sys:backupInvalid');
+    const unique = [...new Set(files)];
+    // 先全量校验，保证非法请求不产生部分删除
+    const targets = unique.map((file) => this.resolveName(file));
+    const missing: string[] = [];
+    let deleted = 0;
+    for (const { name, target } of targets) {
+      if (!fs.existsSync(target)) {
+        missing.push(name);
+        continue;
+      }
+      fs.unlinkSync(target);
+      deleted += 1;
+    }
+    return { deleted, missing };
   }
 
   private parseRecord(raw: string): BackupRecord {

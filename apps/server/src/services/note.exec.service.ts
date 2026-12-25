@@ -145,6 +145,10 @@ export class NoteExecService extends EventEmitter {
         );
       }
       units = [hit];
+    } else if (opts.unitIds) {
+      // 未知或非当前平台的 id 静默忽略，保持正文顺序
+      const wanted = new Set(opts.unitIds);
+      units = parsed.selected.filter((u) => wanted.has(u.id));
     } else {
       units = parsed.selected;
     }
@@ -274,14 +278,17 @@ export class NoteExecService extends EventEmitter {
    * - 流水线：各脚本未设值的用户参数，key=`${scriptId}.${paramName}`。
    * 实体已不存在 / 非可执行笔记返回空列表（执行时另有实体缺失提示）。
    */
-  requiredParams(noteId: string): NoteExecRequiredParam[] {
+  requiredParams(noteId: string, unitIds?: string[]): NoteExecRequiredParam[] {
     const { note } = this.deps.notes.getExecTarget(noteId);
     if (!note.executable) return [];
 
     const parsed = parseNoteExecUnits(note.body, currentExecPlatform());
     const result: NoteExecRequiredParam[] = [];
+    // 提供非空 unitIds 时仅遍历选中单元（未知 id 静默忽略）；缺省/空数组不过滤
+    const wanted = unitIds && unitIds.length > 0 ? new Set(unitIds) : null;
+    const units = wanted ? parsed.selected.filter((u) => wanted.has(u.id)) : parsed.selected;
 
-    for (const unit of parsed.selected) {
+    for (const unit of units) {
       const entityId = unit.entityId;
       if (!entityId) continue;
 
@@ -319,6 +326,12 @@ export class NoteExecService extends EventEmitter {
     }
 
     return result;
+  }
+
+  /** 当前平台可执行的单元清单（整篇执行前供用户勾选） */
+  listUnits(noteId: string): NoteExecUnit[] {
+    const { note } = this.deps.notes.getExecTarget(noteId);
+    return parseNoteExecUnits(note.body, currentExecPlatform()).selected;
   }
 
   cleanupExpired(): number {

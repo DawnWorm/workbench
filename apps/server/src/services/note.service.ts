@@ -1,5 +1,7 @@
 import { v4 as uuid } from 'uuid';
+import { createZip, readZip } from '@workbench/shared';
 import type {
+  EntityMap,
   ExecLanguage,
   Note,
   NoteAssetKind,
@@ -11,10 +13,12 @@ import type {
   NoteSearchHit,
   NoteSummary,
   NoteTransferAsset,
+  NoteTransferDependencies,
   NoteTransferPackage,
   Notebook,
   ToolRuntimeOverride,
 } from '@workbench/shared';
+import type { NoteDependencyService } from './note.dependency.service.js';
 import { NoteAssetService, type NoteAssetSaved } from './note.asset.service.js';
 import { NoteFileService } from './note.file.service.js';
 import { NotebookService, normalizeNoteColor } from './notebook.service.js';
@@ -136,6 +140,8 @@ export class NoteService {
   private execDisposer?: (noteId: string) => void;
   /** 按语言生成锁定快照（由 index 注入，避免本服务直接依赖运行时解析） */
   private lockResolver?: (language: ExecLanguage, interpreter?: string) => Promise<ToolRuntimeOverride>;
+  /** 依赖收集与引用改写（由 index 注入 NoteDependencyService，避免本服务依赖工具/流水线服务） */
+  private dependencyResolver?: Pick<NoteDependencyService, 'collect' | 'rewriteNoteRefs'>;
 
   constructor(
     private readonly store: Store,
@@ -266,6 +272,11 @@ export class NoteService {
     this.lockResolver = resolver;
   }
 
+  /** 注入依赖收集与引用改写器（导出收集依赖、导入按 entityMap 改写正文） */
+  setDependencyResolver(resolver: Pick<NoteDependencyService, 'collect' | 'rewriteNoteRefs'>): void {
+    this.dependencyResolver = resolver;
+  }
+
   reorder(order: Record<string, number>): void {
     this.store.reorderNotes(order);
   }
@@ -351,6 +362,10 @@ export class NoteService {
       });
     }
 
+    const dependencies: NoteTransferDependencies = this.dependencyResolver
+      ? this.dependencyResolver.collect(notes)
+      : { tools: [], pipelines: [], refs: [] };
+
     return {
       payload: {
         version: 1,
@@ -358,16 +373,116 @@ export class NoteService {
         notebooks,
         notes,
         assets,
+        dependencies,
       },
       missingAssets,
     };
+  }
+
+  /** 导出 ZIP：manifest.json（assets 仅元数据）+ assets/* 二进制（store 无压缩） */
+  exportZip(ids: string[]): Buffer {
+    const { payload } = this.export(ids);
+    const manifest = {
+      format: 'workbench-note-package',
+      ...payload,
+      assets: payload.assets.map((asset) => {
+        const meta: Omit<NoteTransferAsset, 'dataBase64'> = {
+          filename: asset.filename,
+          mime: asset.mime,
+          size: asset.size,
+        };
+        if (asset.originalName !== undefined) meta.originalName = asset.originalName;
+        if (asset.kind !== undefined) meta.kind = asset.kind;
+        return meta;
+      }),
+    };
+    const encoder = new TextEncoder();
+    const entries = [
+      { name: 'manifest.json', data: encoder.encode(JSON.stringify(manifest)) },
+      ...payload.assets.map((asset) => ({
+        name: `assets/${asset.filename}`,
+        data: new Uint8Array(Buffer.from(asset.dataBase64, 'base64')),
+      })),
+    ];
+    return Buffer.from(createZip(entries));
+  }
+
+  /**
+   * 导入解包：ZIP → NoteTransferPackage。
+   * 读取 manifest.json，按 filename 合并清单 assets 元数据与 assets/* 二进制；
+   * 损坏、缺清单、版本不符、清单与条目不一致（缺条目/多余条目/非法条目）一律 sys:noteImportInvalid。
+   */
+  unpackImport(zipBytes: Buffer): NoteTransferPackage {
+    let entries: ReturnType<typeof readZip>;
+    try {
+      entries = readZip(zipBytes);
+    } catch {
+      throw new ValidationError('sys:noteImportInvalid');
+    }
+
+    let manifestEntry: (typeof entries)[number] | undefined;
+    const assetEntries = new Map<string, Uint8Array>();
+    for (const entry of entries) {
+      if (entry.name === 'manifest.json') {
+        if (manifestEntry) throw new ValidationError('sys:noteImportInvalid');
+        manifestEntry = entry;
+        continue;
+      }
+      const prefix = 'assets/';
+      const filename = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : '';
+      if (!filename || filename.includes('/') || filename.includes('\\')) {
+        throw new ValidationError('sys:noteImportInvalid');
+      }
+      if (assetEntries.has(filename)) throw new ValidationError('sys:noteImportInvalid');
+      assetEntries.set(filename, entry.data);
+    }
+    if (!manifestEntry) throw new ValidationError('sys:noteImportInvalid');
+
+    let manifest: Partial<NoteTransferPackage>;
+    try {
+      manifest = JSON.parse(new TextDecoder('utf-8').decode(manifestEntry.data));
+    } catch {
+      throw new ValidationError('sys:noteImportInvalid');
+    }
+    if (
+      !manifest ||
+      manifest.version !== 1 ||
+      !Array.isArray(manifest.notes) ||
+      !Array.isArray(manifest.notebooks) ||
+      !Array.isArray(manifest.assets)
+    ) {
+      throw new ValidationError('sys:noteImportInvalid');
+    }
+
+    const manifestNames = new Set<string>();
+    for (const meta of manifest.assets) {
+      if (!meta || typeof meta !== 'object' || typeof meta.filename !== 'string' || !meta.filename) {
+        throw new ValidationError('sys:noteImportInvalid');
+      }
+      if (manifestNames.has(meta.filename)) throw new ValidationError('sys:noteImportInvalid');
+      manifestNames.add(meta.filename);
+    }
+    if (manifestNames.size !== assetEntries.size) throw new ValidationError('sys:noteImportInvalid');
+    for (const filename of manifestNames) {
+      if (!assetEntries.has(filename)) throw new ValidationError('sys:noteImportInvalid');
+    }
+
+    const assets: NoteTransferAsset[] = manifest.assets.map((meta) => ({
+      ...meta,
+      dataBase64: Buffer.from(assetEntries.get(meta.filename)!).toString('base64'),
+    }));
+    // manifest.format 仅用于标识清单格式，不进入转移包出参
+    const { format: _format, ...rest } = manifest as Partial<NoteTransferPackage> & {
+      format?: unknown;
+    };
+    return { ...(rest as NoteTransferPackage), assets };
   }
 
   /**
    * 导入阶段一：建笔记本映射 + 逐篇建笔记与正文文件。
    * 单事务提交本批元数据；事务失败清理本批新写文件。
    */
-  importMeta(batch: NoteTransferPackage): NoteImportMetaResult {
+  importMeta(batch: NoteTransferPackage, entityMap?: EntityMap): NoteImportMetaResult {
     if (
       !batch ||
       batch.version !== 1 ||
@@ -411,7 +526,11 @@ export class NoteService {
       const name = this.uniqueName(baseName, takenNames);
       const id = uuid();
       const file = this.files.fileOf(name, id);
-      const body = typeof pkg?.body === 'string' ? pkg.body : '';
+      const rawBody = typeof pkg?.body === 'string' ? pkg.body : '';
+      const body =
+        entityMap && this.dependencyResolver
+          ? this.dependencyResolver.rewriteNoteRefs(rawBody, entityMap)
+          : rawBody;
 
       this.files.write(file, body);
       writtenFiles.push(file);
@@ -433,6 +552,8 @@ export class NoteService {
       } catch {
         /* 包内非法颜色按无标识处理，不阻断导入 */
       }
+      // 可执行标记随包迁移：导入后的可执行笔记需保持可执行（执行配置不迁移，按本机默认）
+      if (pkg?.executable === true) meta.executable = true;
       if (pkg?.notebookId) {
         const mapped = notebookMap.get(pkg.notebookId) ?? (this.store.getNotebook(pkg.notebookId) ? pkg.notebookId : undefined);
         if (mapped) meta.notebookId = mapped;

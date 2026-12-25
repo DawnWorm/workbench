@@ -2,14 +2,18 @@ import { createReadStream, statSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import {
   NOTE_COLOR_KEYS,
+  type DependencyResolution,
+  type EntityMap,
   type NoteColorKey,
   type NoteExecConfigInput,
   type NoteExecStartInput,
   type NoteInput,
   type NoteReorderPayload,
+  type NoteTransferDependencies,
   type NoteTransferPackage,
 } from '@workbench/shared';
 import type { NoteService } from '../services/note.service.js';
+import type { NoteDependencyService } from '../services/note.dependency.service.js';
 import type { NoteAssetInput } from '../services/note.asset.service.js';
 import { NoteAssetService } from '../services/note.asset.service.js';
 import type { NoteExecService } from '../services/note.exec.service.js';
@@ -50,6 +54,14 @@ function parseColor(raw: unknown): NoteColorKey | undefined {
   return raw as NoteColorKey;
 }
 
+/** 导出 ZIP 下载文件名：notes-export-YYYYMMDD-HHmm.zip（本地时间） */
+function exportZipFilename(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `notes-export-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours(),
+  )}${pad(now.getMinutes())}.zip`;
+}
+
 /**
  * 笔记路由。静态段（search / export / assets / reorder / batch-* / import）
  * 必须先于 `/:id` 注册，避免被 `:id` 吞掉。
@@ -57,6 +69,7 @@ function parseColor(raw: unknown): NoteColorKey | undefined {
 export function registerNoteRoutes(
   app: FastifyInstance,
   noteService: NoteService,
+  noteDependency: NoteDependencyService,
   noteAssetService: NoteAssetService,
   _notebookService: NotebookService,
   noteExec: NoteExecService,
@@ -76,6 +89,17 @@ export function registerNoteRoutes(
       .map((s) => s.trim())
       .filter(Boolean);
     return noteService.export(ids);
+  });
+
+  app.get<{ Querystring: { ids?: string } }>('/api/notes/export/zip', async (req, reply) => {
+    const ids = (req.query.ids ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const zip = noteService.exportZip(ids);
+    reply.header('Content-Disposition', `attachment; filename="${exportZipFilename()}"`);
+    reply.header('Content-Length', zip.length);
+    return reply.type('application/zip').send(zip);
   });
 
   // 静态资源读取（三级 mime 兜底 + nosniff + 内联/下载语义）
@@ -122,10 +146,38 @@ export function registerNoteRoutes(
     return { deleted };
   });
 
-  app.post<{ Body: NoteTransferPackage }>(
+  // 导入解包：请求体为 ZIP 原始 Buffer（依赖 index.ts 注册的 content-type parser）
+  app.post<{ Body: Buffer }>(
+    '/api/notes/import/unpack',
+    { bodyLimit: ASSET_BODY_LIMIT },
+    async (req) => {
+      if (!Buffer.isBuffer(req.body)) throw new ValidationError('sys:noteImportInvalid');
+      return noteService.unpackImport(req.body);
+    },
+  );
+
+  app.post<{ Body: { dependencies?: NoteTransferDependencies } }>(
+    '/api/notes/import/conflicts',
+    { bodyLimit: BODY_LIMIT },
+    async (req) => ({
+      conflicts: noteDependency.detectConflicts(req.body?.dependencies as NoteTransferDependencies),
+    }),
+  );
+
+  app.post<{ Body: { dependencies?: NoteTransferDependencies; resolutions?: DependencyResolution[] } }>(
+    '/api/notes/import/dependencies',
+    { bodyLimit: BODY_LIMIT },
+    async (req) =>
+      noteDependency.apply(
+        req.body?.dependencies as NoteTransferDependencies,
+        req.body?.resolutions ?? [],
+      ),
+  );
+
+  app.post<{ Body: NoteTransferPackage & { entityMap?: EntityMap } }>(
     '/api/notes/import/meta',
     { bodyLimit: BODY_LIMIT },
-    async (req) => noteService.importMeta(req.body),
+    async (req) => noteService.importMeta(req.body, req.body?.entityMap),
   );
 
   // ---------- 可执行笔记（静态段 runs 先于 :sessionId） ----------
@@ -136,9 +188,21 @@ export function registerNoteRoutes(
   );
 
   // 静态段 `params` 必须先于 `/exec/:sessionId` 注册
-  app.get<{ Params: { id: string } }>('/api/notes/:id/exec/params', async (req) =>
-    noteExec.requiredParams(req.params.id),
+  app.get<{ Params: { id: string }; Querystring: { unitIds?: string } }>(
+    '/api/notes/:id/exec/params',
+    async (req) => {
+      const unitIds = (req.query.unitIds ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return noteExec.requiredParams(req.params.id, unitIds.length > 0 ? unitIds : undefined);
+    },
   );
+
+  // 静态段 `units` 必须先于 `/exec/:sessionId` 注册
+  app.get<{ Params: { id: string } }>('/api/notes/:id/exec/units', async (req) => ({
+    units: noteExec.listUnits(req.params.id),
+  }));
 
   app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(
     '/api/notes/:id/exec/runs',

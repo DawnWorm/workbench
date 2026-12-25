@@ -103,6 +103,11 @@ export class Store {
     this.migrate();
   }
 
+  /** 同步事务：fn 内只允许同步写库调用；抛错整体回滚 */
+  runInTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS modules (

@@ -85,6 +85,39 @@ export class PipelineService {
     return pipeline;
   }
 
+  /**
+   * 事务外归一化流水线实体（校验 + 步骤归一化/锁定），不落库。
+   * 供依赖落地在同步事务前完成异步准备；existing 存在时保留 id/createdAt/sortOrder。
+   */
+  async preparePipeline(
+    input: PipelineInput,
+    options: { existing?: PipelineDef; sortOrder?: number } = {},
+  ): Promise<PipelineDef> {
+    if (!input.name?.trim()) throw new ValidationError('sys:pipelineNameRequired');
+    this.validateRisk(input.risk);
+    const steps = await this.normalizeSteps(input.steps ?? []);
+
+    const { existing } = options;
+    const now = Date.now();
+    const sortOrder =
+      existing?.sortOrder ??
+      options.sortOrder ??
+      this.store.listPipelines().reduce((max, p) => Math.max(max, p.sortOrder ?? 0), 0) + 1;
+    return {
+      id: existing?.id ?? uuid(),
+      name: input.name.trim(),
+      description: input.description ?? '',
+      risk: input.risk ?? undefined,
+      pinned: input.pinned ?? false,
+      favorite: input.favorite ?? false,
+      category: input.category?.trim() || undefined,
+      sortOrder,
+      steps,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+  }
+
   async update(id: string, input: Partial<PipelineInput>): Promise<PipelineDef> {
     const existing = this.get(id);
     if (input.name !== undefined && !input.name.trim()) {

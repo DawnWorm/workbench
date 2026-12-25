@@ -62,6 +62,13 @@ export function registerBackupRoutes(
     return restoreRecord(record, deps);
   });
 
+  // 批量永久删除：仅允许删除备份目录内的 .json 备份文件
+  app.post<{ Body: { files?: string[] } }>('/api/backups/batch-delete', async (req) => {
+    const files = req.body?.files;
+    if (!Array.isArray(files)) throw new ValidationError('sys:backupInvalid');
+    return backups.removeMany(files);
+  });
+
   app.post<{ Params: { file: string } }>('/api/backups/:file/restore', async (req) => {
     const { file, record } = backups.read(req.params.file);
     const restored = await restoreRecord(record, deps);

@@ -148,6 +148,11 @@ export interface NoteExecRequiredParam {
 export interface NoteExecStartInput {
   /** 指定则单块执行；省略则整篇串行 */
   unitId?: string;
+  /**
+   * 整篇执行时仅执行选中的单元（当前平台可执行单元 id）；未知/非当前平台 id 静默忽略，
+   * 过滤后为空报 `sys:noteExecNoUnits`；省略则执行全部可执行单元（兼容旧调用与 autoRun）。
+   */
+  unitIds?: string[];
   onFail?: 'abort' | 'continue';
   /** 工具 / 流水线单元的用户参数（统一参数 + 分表参数） */
   args?: NoteExecArgs;
@@ -255,6 +260,11 @@ export interface NoteExecVariant {
   code?: string;
   entityId?: string;
   entityName?: string;
+  /**
+   * 实体引用方式（仅实体单元有值）：
+   * 注释 `entity=<kind>:<id>` → 'id'；裸围栏仅有 name → 'name'；两者都有按 'id'。
+   */
+  refBy?: 'id' | 'name';
   label?: string;
   line: number;
   startLine: number;
@@ -319,6 +329,7 @@ export function parseNoteExecVariants(body: string): NoteExecVariantScan {
           kind: entity.kind,
           entityId: entity.id,
           entityName: attrs.name,
+          refBy: 'id',
           label: attrs.label,
           line: startLine,
           startLine,
@@ -384,6 +395,7 @@ export function parseNoteExecVariants(body: string): NoteExecVariantScan {
             kind,
             entityId: kv.id || id,
             entityName: kv.name,
+            refBy: kv.id ? 'id' : 'name',
             line: startLine,
             startLine,
             endLine: j,

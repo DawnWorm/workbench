@@ -1,30 +1,63 @@
 import { useEffect, useState } from 'react';
-import type { NoteExecSession, NoteExecStartInput } from '@workbench/shared';
+import type { NoteExecSession, NoteExecStartInput, NoteExecUnit } from '@workbench/shared';
 import { translateSys, useI18n } from '../../i18n';
 import { IconHistory, IconPlay, IconShield, IconStop } from '../Icons';
 
 export interface NoteExecPanelProps {
   noteId: string;
   session?: NoteExecSession | null;
+  /** 当前平台可执行单元清单（手动执行前供勾选）；未加载时按全量执行 */
+  units?: NoteExecUnit[];
   onStart: (input?: NoteExecStartInput) => void | Promise<void>;
   onCancel: () => void | Promise<void>;
   onOpenHistory?: () => void;
 }
 
-/** 整篇执行面板：执行/取消、失败策略（图标菜单）、会话状态与单元汇总、历史入口 */
-export function NoteExecPanel({ noteId, session, onStart, onCancel, onOpenHistory }: NoteExecPanelProps) {
+/** 整篇执行面板：执行/取消、失败策略（图标菜单）、单元勾选、会话状态与单元汇总、历史入口 */
+export function NoteExecPanel({ noteId, session, units, onStart, onCancel, onOpenHistory }: NoteExecPanelProps) {
   const { t } = useI18n();
   const [onFail, setOnFail] = useState<'abort' | 'continue'>('abort');
   const [policyOpen, setPolicyOpen] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set((units ?? []).map((u) => u.id)),
+  );
 
   useEffect(() => {
     if (session?.onFail) setOnFail(session.onFail);
   }, [session?.onFail]);
 
+  // 单元清单到达/变化时默认全选
+  useEffect(() => {
+    setSelectedIds(new Set((units ?? []).map((u) => u.id)));
+  }, [units]);
+
+  const selectedUnits = (units ?? []).filter((u) => selectedIds.has(u.id));
+  const selectionEmpty = units !== undefined && selectedUnits.length === 0;
+
+  const toggleUnit = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const unitKindLabel = (unit: NoteExecUnit): string => {
+    if (unit.kind === 'tool') return t('notes.conflict.kindTool');
+    if (unit.kind === 'pipeline') return t('notes.conflict.kindPipeline');
+    return unit.language ?? unit.kind;
+  };
+
   const run = async () => {
     setError(undefined);
     try {
+      if (units !== undefined) {
+        if (selectedUnits.length === 0) return;
+        await onStart({ unitIds: selectedUnits.map((u) => u.id), onFail });
+        return;
+      }
       await onStart({ onFail });
     } catch (e) {
       setError((e as Error).message);
@@ -132,11 +165,31 @@ export function NoteExecPanel({ noteId, session, onStart, onCancel, onOpenHistor
             onClick={() => void run()}
             title={t('notes.exec.runAll')}
             aria-label={t('notes.exec.runAll')}
+            disabled={selectionEmpty}
           >
             <IconPlay size={15} />
           </button>
         )}
       </div>
+
+      {units !== undefined && units.length > 0 && (
+        <div className="exec-unit-list">
+          <div className="field-hint">{t('notes.exec.selectUnitsHint')}</div>
+          {units.map((unit) => (
+            <label className="exec-unit-row" key={unit.id}>
+              <input
+                type="checkbox"
+                checked={selectedIds.has(unit.id)}
+                disabled={running}
+                onChange={() => toggleUnit(unit.id)}
+              />
+              <span className="exec-unit-row-label">{unit.label ?? unit.entityName ?? unit.id}</span>
+              <span className="exec-unit-row-status">{unitKindLabel(unit)}</span>
+            </label>
+          ))}
+          {selectionEmpty && <div className="field-hint">{t('notes.exec.selectEmptyHint')}</div>}
+        </div>
+      )}
 
       {error && <div className="form-error">{translateSys(error)}</div>}
 

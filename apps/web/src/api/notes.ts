@@ -1,4 +1,9 @@
 import type {
+  ApiError,
+  DependencyApplyResult,
+  DependencyConflict,
+  DependencyResolution,
+  EntityMap,
   ExternalFileRead,
   ExternalFileWriteInput,
   ExternalRecentFolder,
@@ -13,16 +18,32 @@ import type {
   NoteExecRunSummary,
   NoteExecSession,
   NoteExecStartInput,
+  NoteExecUnit,
   NoteImportMetaResult,
   NoteInput,
   NoteReorderPayload,
   NoteSearchHit,
   NoteSummary,
+  NoteTransferDependencies,
   NoteTransferPackage,
   Notebook,
   NotebookInput,
 } from '@workbench/shared';
+import { gt, translateSys } from '../i18n';
 import { api } from './client';
+
+/** 二进制方法（ZIP 导出/导入）使用的 Base URL，与 client.ts 一致 */
+const RAW_BASE = import.meta.env?.VITE_API_BASE ?? '';
+
+/** raw fetch 错误响应处理：按 JSON 错误体翻译 sys: 消息并保留状态码 */
+async function throwRawError(res: Response): Promise<never> {
+  const body = (await res.json().catch(() => null)) as ApiError | null;
+  const error = new Error(
+    translateSys(body?.message) || gt('sys.requestFailed', { p1: res.status }),
+  ) as Error & { status?: number };
+  error.status = res.status;
+  throw error;
+}
 
 export interface NoteAssetUpload {
   /** 原始文件名（可含非 ASCII） */
@@ -73,8 +94,46 @@ export const notesApi = {
   },
   exportNotes: (ids: string[]) =>
     api.get<NoteExportResult>(`/api/notes/export?ids=${encodeURIComponent(ids.join(','))}`),
-  importNotes: (payload: NoteTransferPackage) =>
-    api.post<NoteImportMetaResult>('/api/notes/import/meta', payload),
+  /** 导出 ZIP：raw fetch 取二进制 Blob（不走 api 的 JSON 封装） */
+  exportNotesZip: async (ids: string[]): Promise<Blob> => {
+    let res: Response;
+    try {
+      res = await fetch(
+        `${RAW_BASE}/api/notes/export/zip?ids=${encodeURIComponent(ids.join(','))}`,
+      );
+    } catch {
+      throw new Error(gt('sys.networkDown'));
+    }
+    if (!res.ok) await throwRawError(res);
+    return res.blob();
+  },
+  /** 导入解包：发送 ZIP 原始二进制（raw fetch），返回重组后的转移包 */
+  unpackImport: async (file: Blob): Promise<NoteTransferPackage> => {
+    let res: Response;
+    try {
+      res = await fetch(`${RAW_BASE}/api/notes/import/unpack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file,
+      });
+    } catch {
+      throw new Error(gt('sys.networkDown'));
+    }
+    if (!res.ok) await throwRawError(res);
+    return (await res.json()) as NoteTransferPackage;
+  },
+  detectConflicts: (dependencies: NoteTransferDependencies) =>
+    api.post<{ conflicts: DependencyConflict[] }>('/api/notes/import/conflicts', { dependencies }),
+  applyDependencies: (dependencies: NoteTransferDependencies, resolutions: DependencyResolution[]) =>
+    api.post<DependencyApplyResult>('/api/notes/import/dependencies', {
+      dependencies,
+      resolutions,
+    }),
+  importNotes: (payload: NoteTransferPackage, entityMap?: EntityMap) =>
+    api.post<NoteImportMetaResult>(
+      '/api/notes/import/meta',
+      entityMap ? { ...payload, entityMap } : payload,
+    ),
   uploadAsset: (noteId: string, input: NoteAssetUpload) =>
     api.post<{
       filename: string;
@@ -93,8 +152,15 @@ export const notesApi = {
     }),
   getExecSession: (noteId: string, sessionId: string) =>
     api.get<NoteExecSession>(`/api/notes/${noteId}/exec/${sessionId}`, { noRetry: true }),
-  getExecParams: (noteId: string) =>
-    api.get<NoteExecRequiredParam[]>(`/api/notes/${noteId}/exec/params`),
+  getExecUnits: (noteId: string) =>
+    api.get<{ units: NoteExecUnit[] }>(`/api/notes/${noteId}/exec/units`),
+  getExecParams: (noteId: string, unitIds?: string[]) => {
+    const query =
+      unitIds && unitIds.length > 0
+        ? `?unitIds=${encodeURIComponent(unitIds.join(','))}`
+        : '';
+    return api.get<NoteExecRequiredParam[]>(`/api/notes/${noteId}/exec/params${query}`);
+  },
   saveExecConfig: (noteId: string, config: NoteExecConfigInput) =>
     api.put<NoteExecConfig>(`/api/notes/${noteId}/exec/config`, config),
   listExecRuns: (noteId: string, limit?: number) =>

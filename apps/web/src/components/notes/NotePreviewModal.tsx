@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Note, NoteExecRequiredParam, NoteExecStartInput } from '@workbench/shared';
+import type { Note, NoteExecRequiredParam, NoteExecStartInput, NoteExecUnit } from '@workbench/shared';
 import { notesApi } from '../../api/notes';
 import { translateSys, useI18n } from '../../i18n';
 import { useNoteExec } from '../../hooks/useNoteExec';
@@ -36,7 +36,25 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
     input: NoteExecStartInput;
   } | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [execUnits, setExecUnits] = useState<NoteExecUnit[] | undefined>(undefined);
   const autoStarted = useRef(false);
+
+  // 手动打开执行面板时拉取当前平台可执行单元清单（autoRun 不展示清单，保持既有整篇执行）
+  useEffect(() => {
+    if (!executable || autoRun) return;
+    let alive = true;
+    notesApi
+      .getExecUnits(note.id)
+      .then((res) => {
+        if (alive) setExecUnits(res.units);
+      })
+      .catch(() => {
+        if (alive) setExecUnits(undefined);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [executable, autoRun, note.id]);
 
   /** 预览页直接导出：引用的工具/流水线会解析为可读内容 */
   const handleExport = async (format: 'markdown' | 'word' | 'pdf') => {
@@ -59,7 +77,7 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
     async (input: NoteExecStartInput = {}) => {
       setExecError(undefined);
       try {
-        const all = await notesApi.getExecParams(note.id);
+        const all = await notesApi.getExecParams(note.id, input.unitIds);
         const relevant = input.unitId ? all.filter((p) => p.unitId === input.unitId) : all;
         if (relevant.length > 0) {
           setParamPrompt({ params: relevant, input });
@@ -121,6 +139,7 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
             <NoteExecPanel
               noteId={note.id}
               session={session}
+              units={autoRun ? undefined : execUnits}
               onStart={requestStart}
               onCancel={() => void cancel().catch(() => undefined)}
               onOpenHistory={() => setShowHistory(true)}

@@ -1,8 +1,18 @@
 import { useMemo, useState } from 'react';
-import type { Notebook, NoteSummary, NoteTransferAsset, NoteTransferPackage } from '@workbench/shared';
+import type {
+  DependencyConflict,
+  DependencyResolution,
+  EntityMap,
+  Notebook,
+  NoteSummary,
+  NoteTransferAsset,
+  NoteTransferDependencies,
+  NoteTransferPackage,
+} from '@workbench/shared';
 import { useI18n } from '../../i18n';
 import { notesApi } from '../../api/notes';
 import { IconClose } from '../Icons';
+import { DependencyConflictPanel } from './DependencyConflictPanel';
 import { groupNotesByNotebook } from './noteGrouping';
 import {
   countExecBlocks,
@@ -16,7 +26,7 @@ function relPath(file: File): string {
   return withPath.webkitRelativePath || file.name;
 }
 
-type ExportFormat = 'json' | 'markdown' | 'word' | 'pdf';
+type ExportFormat = 'json' | 'zip' | 'markdown' | 'word' | 'pdf';
 
 /** 单批导入的正文累计上限（8MB，按字符近似） */
 const BATCH_CHARS = 8 * 1024 * 1024;
@@ -26,8 +36,7 @@ interface FailedAsset {
   asset: NoteTransferAsset;
 }
 
-function download(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'application/json' });
+function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -36,10 +45,14 @@ function download(filename: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
-function exportFileName(): string {
+function download(filename: string, text: string): void {
+  downloadBlob(filename, new Blob([text], { type: 'application/json' }));
+}
+
+function exportFileName(ext: string): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `notes-export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  return `notes-export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
 }
 
 /** 导出 / 导入面板：勾选导出、两阶段导入（元数据分批 + 资源逐个） */
@@ -71,6 +84,10 @@ export function NoteTransferModal({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [result, setResult] = useState<{ imported: number; failed: FailedAsset[] } | null>(null);
   const [lastPackage, setLastPackage] = useState<{ payload: NoteTransferPackage; noteIdMap: Record<string, string> } | null>(null);
+  // 依赖冲突勾选：存在冲突时先展示面板，确认前不创建任何实体
+  const [conflicts, setConflicts] = useState<DependencyConflict[] | null>(null);
+  const [resolutions, setResolutions] = useState<DependencyResolution[]>([]);
+  const [pendingPackage, setPendingPackage] = useState<NoteTransferPackage | null>(null);
   // Markdown 导入（与导出包同在一级页面，无需二次弹窗）
   const [mdPending, setMdPending] = useState<{
     drafts: NoteDraft[];
@@ -169,12 +186,18 @@ export function NoteTransferModal({
     try {
       if (format === 'json') {
         const res = await notesApi.exportNotes([...selected]);
-        download(exportFileName(), JSON.stringify(res.payload, null, 2));
+        download(exportFileName('json'), JSON.stringify(res.payload, null, 2));
         setNotice(
           res.missingAssets.length > 0
             ? t('notes.exportMissing', { count: String(res.missingAssets.length) })
             : t('notes.exportDone'),
         );
+        return;
+      }
+      if (format === 'zip') {
+        const blob = await notesApi.exportNotesZip([...selected]);
+        downloadBlob(exportFileName('zip'), blob);
+        setNotice(t('notes.exportDone'));
         return;
       }
       // 可执行 Markdown / Word / PDF：逐篇取完整正文后生成文件
@@ -230,57 +253,123 @@ export function NoteTransferModal({
     return { imported: Object.keys(noteIdMap).length, failed };
   };
 
+  /** 依赖是否非空（有工具或流水线需要落地） */
+  const hasDependencies = (deps?: NoteTransferDependencies): boolean =>
+    Boolean(deps && ((deps.tools?.length ?? 0) > 0 || (deps.pipelines?.length ?? 0) > 0));
+
+  /** 依赖落地 → 分批导入元数据（带 entityMap 改写引用）→ 逐资源上传 */
+  const runImport = async (payload: NoteTransferPackage, chosen: DependencyResolution[]) => {
+    let entityMap: EntityMap | undefined;
+    let depCount = 0;
+    if (hasDependencies(payload.dependencies)) {
+      const applied = await notesApi.applyDependencies(
+        payload.dependencies as NoteTransferDependencies,
+        chosen,
+      );
+      entityMap = applied.entityMap;
+      depCount = applied.created + applied.updated + applied.reused + applied.copied;
+    }
+
+    // 阶段一：按正文累计体积分批导入元数据
+    const batches: NoteTransferPackage[] = [];
+    let current: NoteTransferPackage = { ...payload, notes: [], assets: [] };
+    let chars = 0;
+    for (const note of payload.notes) {
+      const size = (note.body ?? '').length;
+      if (current.notes.length > 0 && chars + size > BATCH_CHARS) {
+        batches.push(current);
+        current = { ...payload, notes: [], assets: [] };
+        chars = 0;
+      }
+      current.notes.push(note);
+      chars += size;
+    }
+    if (current.notes.length > 0) batches.push(current);
+
+    const noteIdMap: Record<string, string> = {};
+    let imported = 0;
+    for (const batch of batches) {
+      const res = await notesApi.importNotes(batch, entityMap);
+      imported += res.importedNotes;
+      Object.assign(noteIdMap, res.noteIdMap);
+    }
+
+    // 阶段二：逐个还原图片
+    const upload = await uploadAssets(payload, noteIdMap);
+    setLastPackage({ payload, noteIdMap });
+    setResult(upload);
+    setNotice(
+      t('notes.importResult', {
+        notes: String(imported),
+        deps: String(depCount),
+        failed: String(upload.failed.length),
+      }),
+    );
+    await onImported();
+  };
+
   const doImport = async (file: File) => {
     setBusy(true);
     setError(undefined);
     setResult(null);
     try {
-      const payload = JSON.parse(await file.text()) as NoteTransferPackage;
+      const isZip =
+        /\.zip$/i.test(file.name) ||
+        file.type === 'application/zip' ||
+        file.type === 'application/x-zip-compressed';
+      const payload = isZip
+        ? await notesApi.unpackImport(file)
+        : (JSON.parse(await file.text()) as NoteTransferPackage);
       if (payload?.version !== 1 || !Array.isArray(payload.notes) || !Array.isArray(payload.notebooks)) {
         throw new Error(t('notes.importInvalid'));
       }
 
-      // 阶段一：按正文累计体积分批导入元数据
-      const batches: NoteTransferPackage[] = [];
-      let current: NoteTransferPackage = { ...payload, notes: [], assets: [] };
-      let chars = 0;
-      for (const note of payload.notes) {
-        const size = (note.body ?? '').length;
-        if (current.notes.length > 0 && chars + size > BATCH_CHARS) {
-          batches.push(current);
-          current = { ...payload, notes: [], assets: [] };
-          chars = 0;
+      if (hasDependencies(payload.dependencies)) {
+        const { conflicts: found } = await notesApi.detectConflicts(
+          payload.dependencies as NoteTransferDependencies,
+        );
+        if (found.length > 0) {
+          // 默认每项 skip；等待用户确认或取消（取消不创建任何实体）
+          setResolutions(
+            found.map((c) => ({ kind: c.kind, sourceId: c.sourceId, strategy: 'skip' as const })),
+          );
+          setConflicts(found);
+          setPendingPackage(payload);
+          return;
         }
-        current.notes.push(note);
-        chars += size;
-      }
-      if (current.notes.length > 0) batches.push(current);
-
-      const noteIdMap: Record<string, string> = {};
-      let imported = 0;
-      for (const batch of batches) {
-        const res = await notesApi.importNotes(batch);
-        imported += res.importedNotes;
-        Object.assign(noteIdMap, res.noteIdMap);
       }
 
-      // 阶段二：逐个还原图片
-      const upload = await uploadAssets(payload, noteIdMap);
-      setLastPackage({ payload, noteIdMap });
-      setResult(upload);
-      setNotice(
-        t('notes.importResult', {
-          notes: String(imported),
-          failed: String(upload.failed.length),
-        }),
-      );
-      await onImported();
+      await runImport(payload, []);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
       setProgress(null);
     }
+  };
+
+  const confirmConflicts = async () => {
+    if (!pendingPackage) return;
+    const pkg = pendingPackage;
+    const chosen = resolutions;
+    setConflicts(null);
+    setPendingPackage(null);
+    setBusy(true);
+    setError(undefined);
+    try {
+      await runImport(pkg, chosen);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  };
+
+  const cancelConflicts = () => {
+    setConflicts(null);
+    setPendingPackage(null);
+    setResolutions([]);
   };
 
   const retryFailed = async () => {
@@ -327,7 +416,7 @@ export function NoteTransferModal({
         {mode === 'export' ? (
           <>
             <div className="exec-cond-tabs" role="tablist">
-              {(['json', 'markdown', 'word', 'pdf'] as const).map((f) => (
+              {(['json', 'zip', 'markdown', 'word', 'pdf'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -377,6 +466,14 @@ export function NoteTransferModal({
               </button>
             </div>
           </>
+        ) : conflicts && pendingPackage ? (
+          <DependencyConflictPanel
+            conflicts={conflicts}
+            resolutions={resolutions}
+            onChange={setResolutions}
+            onConfirm={() => void confirmConflicts()}
+            onCancel={cancelConflicts}
+          />
         ) : (
           <>
             <div className="transfer-import-group">
@@ -387,7 +484,7 @@ export function NoteTransferModal({
                   {t('common.selectFile')}
                   <input
                     type="file"
-                    accept="application/json,.json"
+                    accept="application/json,.json,.zip,application/zip"
                     hidden
                     onChange={(e) => {
                       const file = e.target.files?.[0];

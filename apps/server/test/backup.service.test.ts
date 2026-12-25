@@ -59,6 +59,36 @@ async function main(): Promise<void> {
     assert.equal(service.list().items[0].file, first.file);
     assert.throws(() => service.remove(second.file), /backupNotFound/);
 
+    // 7) 批量永久删除：去重 / 不存在进 missing / 非法名整体拒绝 / 空数组 no-op
+    const delA = service.save('tool', { id: 'tool-a', name: 'A' });
+    const delB = service.save('note', { id: 'note-b', name: 'B' });
+    const missingName = 'note-missing-1.json';
+
+    // 7.1 正常批量删除（含重复文件名去重、不存在条目）
+    const res1 = service.removeMany([delA.file, delA.file, delB.file, missingName]);
+    assert.equal(res1.deleted, 2);
+    assert.deepEqual(res1.missing, [missingName]);
+    assert.equal(fs.existsSync(path.join(dir, delA.file)), false);
+    assert.equal(fs.existsSync(path.join(dir, delB.file)), false);
+    // 未提交删除的备份保持不变
+    assert.ok(fs.existsSync(path.join(dir, first.file)));
+
+    // 7.2 重复提交已删除文件 → 幂等
+    const res2 = service.removeMany([delA.file]);
+    assert.equal(res2.deleted, 0);
+    assert.deepEqual(res2.missing, [delA.file]);
+
+    // 7.3 非法文件名整体拒绝，且同批合法文件不被误删
+    const keep = service.save('pipeline', { id: 'pipe-keep', name: 'K' });
+    for (const bad of [['../evil.json'], ['notes.txt'], [''], [keep.file, '../evil.json']]) {
+      assert.throws(() => service.removeMany(bad), /backupInvalid/);
+    }
+    assert.throws(() => service.removeMany(null as unknown as string[]), /backupInvalid/);
+    assert.ok(fs.existsSync(path.join(dir, keep.file)));
+
+    // 7.4 空数组 no-op
+    assert.deepEqual(service.removeMany([]), { deleted: 0, missing: [] });
+
     console.log('backup.service.test: OK');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

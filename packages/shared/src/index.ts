@@ -3,6 +3,12 @@
 // 可执行笔记：执行域类型与解析器（前后端唯一实现）
 export * from './note-exec';
 
+// 增强 Markdown 嵌入围栏解析与扫描（前后端唯一实现）
+export * from './note-embed';
+
+// 最小 store ZIP 读写器（前后端唯一实现）
+export * from './zip';
+
 // 查找功能：统一检索类型与纯函数契约（前后端唯一实现）
 export * from './search';
 
@@ -984,6 +990,14 @@ export interface BackupListResult {
   home?: string;
 }
 
+/** 批量永久删除删除备份的结果 */
+export interface BackupBatchDeleteResult {
+  /** 实际删除的备份文件数 */
+  deleted: number;
+  /** 提交时已不存在的备份文件名（去重后按提交顺序） */
+  missing: string[];
+}
+
 /** 单个智能体的设置 */
 export interface AgentPerAgentSettings {
   /** '' / undefined = 跟随 CLI 默认 */
@@ -1120,6 +1134,8 @@ export interface NoteTransferPackage {
   notebooks: Notebook[];
   notes: Note[];
   assets: NoteTransferAsset[];
+  /** 导出时收集的依赖实体与引用（旧包缺省按空处理） */
+  dependencies?: NoteTransferDependencies;
 }
 
 export interface NoteImportMetaResult {
@@ -1127,6 +1143,104 @@ export interface NoteImportMetaResult {
   createdNotebooks: number;
   /** 导出包中的笔记 id → 新笔记 id（阶段二上传资源时用） */
   noteIdMap: Record<string, string>;
+}
+
+/* ===== 笔记转移依赖实体（工具/流水线快照、冲突与落地映射） ===== */
+
+/** 工具快照：剔除不可迁移字段，command 仅保留 start/stop/healthChecks/params */
+export interface ToolSnapshot {
+  /** 导出侧工具 id（用于映射） */
+  sourceId: string;
+  name: string;
+  description?: string;
+  aliases?: string[];
+  type?: Tool['type'];
+  /** 仅 start/stop/healthChecks/params，天然不含 scriptFingerprint */
+  command?: Omit<NonNullable<Tool['command']>, 'scriptFingerprint'>;
+  file?: Tool['file'];
+  app?: Tool['app'];
+  bookmark?: Tool['bookmark'];
+  risk?: Tool['risk'];
+  pinned?: boolean;
+  favorite?: boolean;
+  category?: string;
+}
+
+/** 流水线快照：保留 step.id/script.id（requiredParams key 依赖 script.id），仅剔除 available 等运行时字段 */
+export interface PipelineSnapshot {
+  sourceId: string;
+  name: string;
+  description: string;
+  risk?: PipelineDef['risk'];
+  pinned?: boolean;
+  favorite?: boolean;
+  category?: string;
+  steps: PipelineStep[];
+}
+
+/** 正文中检测到的依赖引用 */
+export interface NoteDependencyRef {
+  /** 导出侧笔记 id */
+  noteId: string;
+  kind: 'tool' | 'pipeline';
+  refBy: 'id' | 'name';
+  /** 引用值（id 或 name） */
+  refValue: string;
+  source: 'exec' | 'embed';
+}
+
+/** 导出侧未能解析到本地实体的引用 */
+export interface NoteDependencyUnresolved {
+  noteId: string;
+  kind: 'tool' | 'pipeline';
+  refBy: 'id' | 'name';
+  refValue: string;
+  reason: 'not-found';
+}
+
+/** 转移包 dependencies 结构 */
+export interface NoteTransferDependencies {
+  tools: ToolSnapshot[];
+  pipelines: PipelineSnapshot[];
+  refs: NoteDependencyRef[];
+  unresolved?: NoteDependencyUnresolved[];
+}
+
+/** 导入时与本地实体的冲突 */
+export interface DependencyConflict {
+  kind: 'tool' | 'pipeline';
+  sourceId: string;
+  name: string;
+  matchedBy: 'id' | 'name' | 'both';
+  localId: string;
+  localName: string;
+}
+
+/** 冲突处理策略 */
+export interface DependencyResolution {
+  kind: 'tool' | 'pipeline';
+  sourceId: string;
+  strategy: 'skip' | 'overwrite' | 'copy';
+}
+
+/** 落地后的实体标识与名称（支撑 id 与 name-only 两类引用改写） */
+export interface EntityMapEntry {
+  id: string;
+  name: string;
+}
+
+export interface EntityMap {
+  /** sourceId → 本地落地后的 id 与名称 */
+  tools: Record<string, EntityMapEntry>;
+  pipelines: Record<string, EntityMapEntry>;
+}
+
+export interface DependencyApplyResult {
+  entityMap: EntityMap;
+  created: number;
+  updated: number;
+  reused: number;
+  copied: number;
 }
 
 /** 输入形态（服务层对外） */

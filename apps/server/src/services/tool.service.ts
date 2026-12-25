@@ -131,6 +131,55 @@ export class ToolService {
     return tool;
   }
 
+  /**
+   * 事务外归一化工具实体（校验 + 归一化 + 运行时快照），不落库。
+   * 供依赖落地在同步事务前完成异步准备；existing 存在时保留 id/createdAt/sortOrder。
+   */
+  async prepareTool(
+    input: ToolInput,
+    options: { existing?: Tool; sortOrder?: number } = {},
+  ): Promise<Tool> {
+    if (!input.name?.trim()) throw new ValidationError('工具名称不能为空');
+    this.validateByType(input.type, input);
+    validateParamSchema(input.params);
+
+    const { existing } = options;
+    const now = Date.now();
+    const sortOrder =
+      existing?.sortOrder ??
+      options.sortOrder ??
+      this.store.listTools().reduce((max, t) => Math.max(max, t.sortOrder ?? 0), 0) + 1;
+    const tool: Tool = {
+      id: existing?.id ?? uuid(),
+      name: input.name.trim(),
+      description: input.description ?? '',
+      aliases: input.aliases ?? [],
+      type: input.type,
+      sortOrder,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (input.command) {
+      const start = normalizePipeline(input.command.start)!;
+      tool.command = {
+        ...input.command,
+        start,
+        stop: normalizePipeline(input.command.stop)!,
+        params: input.params,
+        scriptFingerprint: fingerprintOf(this.scriptPathOf(start.steps)),
+      };
+    }
+    if (input.file) tool.file = input.file;
+    if (input.app) tool.app = input.app;
+    if (input.bookmark) tool.bookmark = input.bookmark;
+    tool.runtimeOverride = await this.resolveOverride(input, input.command?.start.steps?.[0]);
+    tool.risk = input.risk ?? undefined;
+    tool.pinned = input.pinned ?? false;
+    tool.favorite = input.favorite ?? false;
+    tool.category = input.category?.trim() || undefined;
+    return tool;
+  }
+
   /** 批量重排（组内序号由前端计算） */
   reorder(order: Record<string, number>): void {
     this.store.reorderTools(order);

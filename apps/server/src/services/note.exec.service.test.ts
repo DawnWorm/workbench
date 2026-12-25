@@ -16,8 +16,22 @@ import type { PipelineRunService } from './pipeline.run.service.js';
 import type { ToolService } from './tool.service.js';
 import type { ToolExecutor } from './tool.executor.js';
 import type { ToolRunRegistry } from './tool.run.registry.js';
-import { NotFoundError } from '../errors.js';
+import { NotFoundError, ValidationError } from '../errors.js';
+import { currentExecPlatform } from '@workbench/shared';
 import { NoteExecService, type NoteExecRuntimeConfig } from './note.exec.service.js';
+
+/** 当前运行平台与「另一平台」（用于平台条件单元用例，跨平台可跑） */
+const CURRENT_PLATFORM = currentExecPlatform();
+const OTHER_PLATFORM = CURRENT_PLATFORM === 'win' ? 'mac' : 'win';
+
+function platformUnit(id: string, platform: string, language = 'python'): string {
+  return [
+    `<!-- wb-exec id=${id} condition=platform:${platform} lang=${language} -->`,
+    `\`\`\`${language}`,
+    `print('${id}')`,
+    '```',
+  ].join('\n');
+}
 
 const DEFAULT_CONFIG: NoteExecRuntimeConfig = {
   kernelIdleMs: 60000,
@@ -599,6 +613,195 @@ async function startAndWait(harness: Harness, input = {}): Promise<void> {
   const end = harness.events.find((event) => event.type === 'unit.end');
   assert.equal(end?.type === 'unit.end' ? end.status : '', 'skipped');
   assert.equal(end?.type === 'unit.end' ? end.error : '', 'sys:noteExecParamsRequired');
+}
+
+// ---------- 5.3 执行单元选择与参数过滤 ----------
+
+// unitIds 过滤：只跑选中单元、保持正文顺序；未知 id 与其他平台 id 静默忽略；重复 id 去重
+{
+  const body = [
+    platformUnit('u1', 'any'),
+    platformUnit('u2', 'any'),
+    platformUnit('u3', 'any'),
+    platformUnit('u-other', OTHER_PLATFORM),
+  ].join('\n\n');
+  const harness = createHarness({ body });
+  // 提交顺序与正文相反，并混入未知 id、重复 id、其他平台 id
+  await startAndWait(harness, { unitIds: ['u3', 'u-unknown', 'u1', 'u-other', 'u3'] });
+  assert.deepEqual(
+    harness.kernelCalls.map((call) => call.code),
+    ["print('u1')", "print('u3')"],
+  );
+  const starts = harness.events.filter(
+    (event): event is Extract<NoteExecEvent, { type: 'unit.start' }> => event.type === 'unit.start',
+  );
+  assert.deepEqual(
+    starts.map((event) => event.unitId),
+    ['u1', 'u3'],
+  );
+  assert.ok(starts.every((event) => event.total === 2));
+  const end = harness.events.at(-1);
+  assert.equal(end?.type === 'session.end' ? end.status : '', 'done');
+}
+
+// unitIds：空数组 / 全未知 / 仅其他平台 → sys:noteExecNoUnits
+{
+  const body = [codeUnit('u1'), platformUnit('u-other', OTHER_PLATFORM)].join('\n\n');
+  for (const unitIds of [[], ['ghost'], ['u-other'], ['ghost', 'u-other']]) {
+    const harness = createHarness({ body });
+    await assert.rejects(
+      () => harness.service.start('note1', { unitIds }),
+      (error: Error) => error instanceof ValidationError && error.message === 'sys:noteExecNoUnits',
+    );
+    assert.equal(harness.kernelCalls.length, 0);
+  }
+}
+
+// unitId 单块兼容：仅执行该单元，会话 mode=single
+{
+  const body = [codeUnit('u1'), codeUnit('u2'), codeUnit('u3')].join('\n\n');
+  let release: (value: { ok: boolean; exitCode: number; output: string }) => void = () => undefined;
+  const pending = new Promise<{ ok: boolean; exitCode: number; output: string }>((resolve) => {
+    release = resolve;
+  });
+  const harness = createHarness({ body, kernelRun: () => pending });
+  const { sessionId } = await harness.service.start('note1', { unitId: 'u2' });
+  harness.sessionId = sessionId;
+  // 运行中快照：mode 为 single，仅含被选中的单元
+  const snap = harness.service.snapshot('note1', sessionId);
+  assert.equal(snap.mode, 'single');
+  assert.deepEqual(
+    snap.units.map((unit) => unit.unitId),
+    ['u2'],
+  );
+  release({ ok: true, exitCode: 0, output: '' });
+  await harness.ended;
+  assert.deepEqual(
+    harness.kernelCalls.map((call) => call.code),
+    ["print('u2')"],
+  );
+  const starts = harness.events.filter(
+    (event): event is Extract<NoteExecEvent, { type: 'unit.start' }> => event.type === 'unit.start',
+  );
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].total, 1);
+}
+
+// unitId：其他平台单元 → sys:noteExecPlatformMissing；不存在 → sys:noteExecInvalid
+{
+  const body = [codeUnit('u1'), platformUnit('u-other', OTHER_PLATFORM)].join('\n\n');
+  const harness = createHarness({ body });
+  await assert.rejects(
+    () => harness.service.start('note1', { unitId: 'u-other' }),
+    (error: Error) =>
+      error instanceof ValidationError && error.message === 'sys:noteExecPlatformMissing',
+  );
+  await assert.rejects(
+    () => harness.service.start('note1', { unitId: 'ghost' }),
+    (error: Error) => error instanceof ValidationError && error.message === 'sys:noteExecInvalid',
+  );
+  assert.equal(harness.kernelCalls.length, 0);
+  // 空字符串 unitId 视同未提供 → 整篇执行
+  await startAndWait(harness, { unitId: '' });
+  assert.deepEqual(
+    harness.kernelCalls.map((call) => call.code),
+    ["print('u1')"],
+  );
+}
+
+// requiredParams(noteId, unitIds)：按选中单元过滤，缺省 / 空数组不过滤，未知 id 忽略
+{
+  const body = [
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 工具一',
+    '',
+    '<!-- wb-exec id=p1 condition=platform:any entity=pipeline:pipe1 -->',
+    '### 流水线',
+    '',
+    '<!-- wb-exec id=t2 condition=platform:any entity=tool:tool2 -->',
+    '### 工具二',
+    '',
+    `<!-- wb-exec id=t-other condition=platform:${OTHER_PLATFORM} entity=tool:tool3 -->`,
+    '### 其他平台工具',
+  ].join('\n');
+  const harness = createHarness({
+    body,
+    toolsGet: (id) => ({
+      id,
+      name: id,
+      command: {
+        params: [
+          {
+            name: id === 'tool2' ? 'flag' : 'token',
+            type: 'string',
+            required: true,
+            mode: 'user',
+          },
+        ],
+        start: {
+          steps: [{ name: 'start', type: 'inline', command: 'echo hi', display: 'background' }],
+        },
+      },
+    }),
+    pipelinesRequiredParams: () => [
+      {
+        key: 's1.env',
+        scriptId: 's1',
+        stepId: 'st1',
+        stepName: '步骤',
+        scriptLabel: '脚本',
+        param: { name: 'env', type: 'string', required: true, mode: 'user' },
+      },
+    ],
+  });
+  const keysOf = (unitIds?: string[]) =>
+    harness.service.requiredParams('note1', unitIds).map((p) => `${p.unitId}:${p.kind}:${p.key}`);
+
+  assert.deepEqual(keysOf(), ['t1:tool:token', 'p1:pipeline:s1.env', 't2:tool:flag']);
+  assert.deepEqual(keysOf([]), ['t1:tool:token', 'p1:pipeline:s1.env', 't2:tool:flag']);
+  // 过滤保持正文顺序（t2 在前、p1 在后 → 仍按 p1、t2 输出）；未知 / 其他平台 id 忽略
+  assert.deepEqual(keysOf(['t2', 'p1', 'ghost', 't-other']), [
+    'p1:pipeline:s1.env',
+    't2:tool:flag',
+  ]);
+  assert.deepEqual(keysOf(['t2']), ['t2:tool:flag']);
+  assert.deepEqual(keysOf(['ghost']), []);
+  // 非可执行笔记返回空列表
+  const nonExec = createHarness({ body, executable: false });
+  assert.deepEqual(nonExec.service.requiredParams('note1'), []);
+}
+
+// listUnits：仅返回当前平台可选单元（其他平台单元不在清单中）
+{
+  const body = [
+    platformUnit('u1', 'any'),
+    platformUnit('u2', CURRENT_PLATFORM),
+    platformUnit('u3', OTHER_PLATFORM),
+    '<!-- wb-exec id=t1 condition=platform:any entity=tool:tool1 -->',
+    '### 工具',
+    `<!-- wb-exec id=t-other condition=platform:${OTHER_PLATFORM} entity=tool:tool1 -->`,
+    '### 其他平台工具',
+  ].join('\n\n');
+  const harness = createHarness({ body });
+  const units = harness.service.listUnits('note1');
+  assert.deepEqual(
+    units.map((unit) => unit.id),
+    ['u1', 'u2', 't1'],
+  );
+  assert.deepEqual(
+    units.map((unit) => unit.kind),
+    ['code', 'code', 'tool'],
+  );
+  assert.ok(!units.some((unit) => unit.id === 'u3' || unit.id === 't-other'));
+  // 与 start 整篇执行范围一致
+  await startAndWait(harness);
+  const starts = harness.events.filter(
+    (event): event is Extract<NoteExecEvent, { type: 'unit.start' }> => event.type === 'unit.start',
+  );
+  assert.deepEqual(
+    starts.map((event) => event.unitId),
+    ['u1', 'u2', 't1'],
+  );
 }
 
 console.log('note.exec.service.test: OK');
