@@ -152,6 +152,32 @@ export abstract class AbstractAgentProvider implements AgentProvider {
     return found ? { args: [...found.args], env: found.env } : { args: [] };
   }
 
+  /**
+   * Windows 下 `.cmd` / `.bat` 必须经 cmd.exe 执行，而 cmd.exe 无法转义 CR/LF，
+   * cross-spawn 会直接抛 `Arguments cannot contain line breaks when executed through cmd.exe`。
+   * 命中该情况时提示词改走 stdin。
+   */
+  protected promptNeedsStdin(cmd: string, prompt: string): boolean {
+    if (process.platform !== 'win32') return false;
+    if (!/\.(cmd|bat)$/i.test(cmd)) return false;
+    return /[\r\n]/.test(prompt);
+  }
+
+  /**
+   * 把「位置参数式」提示词落到 args 或 stdin。
+   * stdinMarker 是该 CLI 约定的「从 stdin 读提示词」占位符（如 trae/codex 的 `-`）；
+   * 传 null 表示不带提示词参数时该 CLI 默认读 stdin（如 claude 的 -p）。
+   */
+  protected placePrompt(
+    cmd: string,
+    args: string[],
+    prompt: string,
+    stdinMarker: string | null,
+  ): { args: string[]; stdin?: string } {
+    if (!this.promptNeedsStdin(cmd, prompt)) return { args: [...args, prompt] };
+    return { args: stdinMarker ? [...args, stdinMarker] : args, stdin: prompt };
+  }
+
   /** 默认终端模式：直接把交互式 CLI 拉起来 */
   buildTerminalSpawn(req: AgentTurnRequest, env: ResolvedAgent): TerminalSpawnSpec {
     const args: string[] = [];

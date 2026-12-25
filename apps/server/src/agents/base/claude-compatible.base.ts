@@ -43,13 +43,15 @@ export abstract class ClaudeCompatibleProvider extends AbstractAgentProvider {
     if (req.resumeSessionId) args.push(...this.resumeArgs(req.resumeSessionId));
     if (req.cwd) args.push(...this.cwdArgs(req.cwd));
     args.push(...(env.settings.extraArgs ?? []));
-    args.push(req.prompt);
+    // claude 系 -p 模式不带提示词参数时从 stdin 读取
+    const placed = this.placePrompt(env.bin, args, req.prompt, null);
 
     return {
       cmd: env.bin,
-      args,
+      args: placed.args,
       cwd: req.cwd,
       env: this.permissionArgs(req.permissionMode).env,
+      stdin: placed.stdin,
     };
   }
 
