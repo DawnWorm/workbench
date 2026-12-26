@@ -1,11 +1,14 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { WorkbenchHit } from '@workbench/shared';
+import type { RiskLevel, WorkbenchHit } from '@workbench/shared';
 import { useI18n } from '../../i18n';
 import { useGlobalSearch } from '../../hooks/useGlobalSearch';
+import { useHostPlatform } from '../../hooks/useHostPlatform';
 import { notify } from '../NoticeHost';
 import { IconChevronDown, IconExternal, IconFile, IconInbox, IconModules, IconSearch } from '../Icons';
 import { RiskConfirmHost, useRiskConfirm } from '../RiskConfirmHost';
+import { notesApi } from '../../api/notes';
+import { resolveNoteExecRisk } from '../notes/noteExecRisk';
 import { AdvancedPanel } from './AdvancedPanel';
 import { IndexNotice } from './IndexNotice';
 import { OpenWithPicker } from './OpenWithPicker';
@@ -51,6 +54,7 @@ export function SearchPanel({
   const navigate = useNavigate();
   const search = useGlobalSearch();
   const risk = useRiskConfirm();
+  const hostPlatform = useHostPlatform();
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [openWith, setOpenWith] = useState<{ path: string; options: Array<{ id: string; label: string }> } | null>(null);
 
@@ -84,19 +88,31 @@ export function SearchPanel({
       onNavigate?.();
     },
     onExecuteWorkbench: (hit) => {
-      risk.ask({
-        name: hit.name,
-        risk: hit.risk,
-        detail: t(`search.entity.${hit.entity}`),
-        onConfirm: async () => {
+      void (async () => {
+        // 笔记执行：与预览弹框同一守卫口径，按正文单元聚合最高风险（引用 + 派生）；其它实体沿用命中项 risk
+        let riskLevel: RiskLevel | undefined = hit.risk;
+        if (hit.entity === 'note') {
           try {
-            await executeWorkbenchAction(hit, { navigate, t });
-          } catch (e) {
-            fail(e);
+            const note = await notesApi.getNote(hit.id);
+            riskLevel = await resolveNoteExecRisk(note.body ?? '', hostPlatform);
+          } catch {
+            /* 取不到正文回退命中项 risk（未设置按 low，仍须确认） */
           }
-          onNavigate?.();
-        },
-      });
+        }
+        risk.ask({
+          name: hit.name,
+          risk: riskLevel,
+          detail: t(`search.entity.${hit.entity}`),
+          onConfirm: async () => {
+            try {
+              await executeWorkbenchAction(hit, { navigate, t });
+            } catch (e) {
+              fail(e);
+            }
+            onNavigate?.();
+          },
+        });
+      })();
     },
     onOpenApp: (app) => runWithPending(`app:${app.appId}`, () => openInstalledApp(app)),
     onOpenFile: (file) => runWithPending(`file:${file.path}`, () => openLocalFile(file.path)),

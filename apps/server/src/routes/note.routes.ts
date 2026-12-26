@@ -91,6 +91,9 @@ export function registerNoteRoutes(
     return noteService.export(ids);
   });
 
+  // 派生（fork）规模闸阈值（前端保存前提示用；只提示不拦截）
+  app.get('/api/notes/fork-limits', async () => noteExec.forkLimits());
+
   app.get<{ Querystring: { ids?: string } }>('/api/notes/export/zip', async (req, reply) => {
     const ids = (req.query.ids ?? '')
       .split(',')

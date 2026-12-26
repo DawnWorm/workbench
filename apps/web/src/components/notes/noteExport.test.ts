@@ -50,3 +50,72 @@ assert.deepEqual(parseMarkdownBlocks('```wb-tool\n# 空配置\n```'), [
 }
 
 console.log('noteExport parse tests passed');
+
+// fork（本地副本）导出物化：按快照导出、不请求来源实体；损坏态输出提示不抛错
+void (async () => {
+  const g = globalThis as unknown as { localStorage?: unknown };
+  if (!g.localStorage) {
+    g.localStorage = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined };
+  }
+  const { embedBlocks } = await import('./noteExport');
+  const snap = {
+    v: 1,
+    kind: 'tool' as const,
+    tool: {
+      sourceId: 't-origin',
+      name: '部署脚本',
+      description: '本地副本说明',
+      type: 'command' as const,
+      command: {
+        start: {
+          steps: [
+            {
+              name: 's1',
+              type: 'inline' as const,
+              command: 'echo FORK-EXPORT-MARK',
+              shell: 'bash' as const,
+              timeout: 0,
+              display: 'background' as const,
+              onFail: 'abort' as const,
+            },
+          ],
+        },
+        stop: { steps: [] },
+        healthChecks: [],
+      },
+    },
+  };
+  const blocks = await embedBlocks({
+    kind: 'tool',
+    id: 't-origin',
+    name: '部署脚本',
+    executable: true,
+    collapsed: false,
+    mode: 'fork',
+    unit: 'u1',
+    origin: 't-origin',
+    originName: '原部署',
+    forkedAt: 1,
+    snapshot: snap,
+  });
+  const text = JSON.stringify(blocks);
+  assert.ok(text.includes('部署脚本'));
+  assert.ok(text.includes('原部署'));
+  assert.ok(text.includes('echo FORK-EXPORT-MARK'));
+  // 损坏态：输出本地副本损坏提示（标题 + 副本标注 + 损坏说明），不抛错
+  const broken = await embedBlocks({
+    kind: 'tool',
+    id: 't-origin',
+    name: '坏副本',
+    executable: false,
+    collapsed: false,
+    mode: 'fork',
+    unit: 'u2',
+    origin: 't-origin',
+    originName: '原部署',
+    broken: true,
+  });
+  assert.equal(broken.length, 3);
+  console.log('noteExport fork tests passed');
+})();
+

@@ -6,6 +6,9 @@ export * from './note-exec';
 // 增强 Markdown 嵌入围栏解析与扫描（前后端唯一实现）
 export * from './note-embed';
 
+// 笔记内派生（fork）辅助：快照转换、secret 脱敏、快照回构实体（前后端共用）
+export * from './note-fork';
+
 // 最小 store ZIP 读写器（前后端唯一实现）
 export * from './zip';
 
@@ -129,6 +132,8 @@ export interface ToolParam {
   min?: number;
   max?: number;
   origin?: ParamOrigin;
+  /** 派生快照专用：secret 参数回源标记（不落工具库；执行前由来源工具回填） */
+  secretRef?: boolean;
 }
 
 /**

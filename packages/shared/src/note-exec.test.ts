@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { currentExecPlatform, execUnitKey, parseNoteExecUnits } from './note-exec';
+import { currentExecPlatform, execUnitKey, parseNoteExecUnits, safeNoteInsertOffset } from './note-exec';
 
 // 平台映射
 assert.equal(currentExecPlatform('win32'), 'win');
@@ -167,6 +167,78 @@ assert.equal(currentExecPlatform('freebsd'), 'linux');
   const noFence = parseNoteExecUnits('<!-- wb-exec id=z condition=platform:any lang=python -->\n没有围栏', 'win');
   assert.equal(noFence.units.length, 1);
   assert.equal(noFence.units[0].code, '');
+}
+
+
+// ---------- safeNoteInsertOffset：落点在围栏 / 执行块内部时后移到块尾；有选区取选区末尾 ----------
+{
+  // fork 围栏（含 JSON 快照）
+  const forkBody = ['# t', '', '```wb-tool', 'id=t1', 'name=x', 'mode=fork', 'unit=u1', '---', '{', '  "a": 1', '}', '```', '', '尾部正文', ''].join('\n');
+  const closePos = forkBody.lastIndexOf('```');
+  const afterFence = closePos + 4; // 块后空行行首
+  // 落在 JSON 内部 / 围栏行尾 → 后移到块后
+  assert.equal(safeNoteInsertOffset(forkBody, forkBody.indexOf('"a": 1') + 2), afterFence);
+  assert.equal(safeNoteInsertOffset(forkBody, closePos + 2), afterFence);
+  // 块首与块后位置保持不变
+  assert.equal(safeNoteInsertOffset(forkBody, forkBody.indexOf('```wb-tool')), forkBody.indexOf('```wb-tool'));
+  assert.equal(safeNoteInsertOffset(forkBody, afterFence), afterFence);
+  // 选区内嵌：选区起点在块内、终点在块后正文末尾 → 用选区末尾
+  assert.equal(safeNoteInsertOffset(forkBody, forkBody.indexOf('"a": 1'), forkBody.length), forkBody.length);
+
+  // 普通代码围栏（带语言 / 不带语言）
+  const codeBody = ['前言', '', '```bash', 'echo hi', '```', '', '后记'].join('\n');
+  const codeClose = codeBody.lastIndexOf('```');
+  const afterCode = codeClose + 4;
+  assert.equal(safeNoteInsertOffset(codeBody, codeBody.indexOf('echo hi') + 2), afterCode);
+  const plainBody = ['前言', '', '```', 'raw', '```', '', '后记'].join('\n');
+  const plainClose = plainBody.lastIndexOf('```');
+  assert.equal(safeNoteInsertOffset(plainBody, plainBody.indexOf('raw') + 1), plainClose + 4);
+
+  // wb-exec 实体执行块（注释 + 可读块）
+  const execBody = ['# t', '', '<!-- wb-exec id=u1 condition=platform:any entity=tool:t1 name="构建" -->', '### 构建', '说明文字', '- 步骤', '', '正文'].join('\n');
+  const eLines = execBody.split('\n');
+  let acc = 0;
+  const starts: number[] = [];
+  for (const line of eLines) {
+    starts.push(acc);
+    acc += line.length + 1;
+  }
+  const blankIdx = eLines.lastIndexOf('');
+  assert.equal(safeNoteInsertOffset(execBody, execBody.indexOf('说明文字') + 1), starts[blankIdx]);
+  assert.equal(safeNoteInsertOffset(execBody, starts[blankIdx]), starts[blankIdx]);
+}
+
+// ---------- 围栏来源单元 viaFence（引用态 / 派生态）；wb-exec 注释单元不带 ----------
+{
+  const body = [
+    '```wb-tool',
+    'id=t1',
+    'name=构建',
+    '```',
+    '',
+    '<!-- wb-exec id=u2 condition=platform:any entity=tool:t2 name="部署" -->',
+    '### 部署',
+  ].join('\n');
+  const units = parseNoteExecUnits(body, 'mac').units;
+  assert.equal(units.find((u) => u.id === 't1')?.viaFence, true);
+  assert.equal(units.find((u) => u.id === 'u2')?.viaFence, undefined);
+}
+
+
+// ---------- 围栏来源单元 viaFence（引用态 / 派生态）；wb-exec 注释单元不带 ----------
+{
+  const body = [
+    '```wb-tool',
+    'id=t1',
+    'name=构建',
+    '```',
+    '',
+    '<!-- wb-exec id=u2 condition=platform:any entity=tool:t2 name="部署" -->',
+    '### 部署',
+  ].join('\n');
+  const units = parseNoteExecUnits(body, 'mac').units;
+  assert.equal(units.find((u) => u.id === 't1')?.viaFence, true);
+  assert.equal(units.find((u) => u.id === 'u2')?.viaFence, undefined);
 }
 
 console.log('note-exec.test: OK');

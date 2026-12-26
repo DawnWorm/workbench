@@ -19,6 +19,7 @@ import { NoteDependencyService } from './note.dependency.service.js';
 import { PipelineStepKindRegistry } from '../pipeline/kinds/registry.js';
 import { createScriptKindHandler } from '../pipeline/kinds/script.kind.js';
 import type { SettingsService } from './settings.service.js';
+import { scanEmbedFences } from '@workbench/shared';
 import { AppError, ValidationError } from '../errors.js';
 
 function inlineStep(command = 'echo hi'): Step {
@@ -702,6 +703,130 @@ async function main(): Promise<void> {
       '```',
     ].join('\n');
     assert.equal(service.rewriteNoteRefs(unchangedBody, unchangedMap), unchangedBody);
+
+
+    // ============================================================
+    // fork（派生）口径：collect 不依赖 origin；快照内 toolId 仍收集；rewrite 跳过 fork 元数据但映射快照 toolId
+    // ============================================================
+    {
+      const envF = createEnv();
+      envs.push(envF);
+      const snapTool = await envF.tools.create(commandToolInput('快照引用工具'));
+
+      const pipelineSnapshot = {
+        sourceId: 'p-origin',
+        name: '原流水线',
+        description: '',
+        steps: [
+          {
+            id: 's1',
+            name: 'step',
+            kind: 'script',
+            mode: 'serial',
+            scripts: [
+              { id: 'sc1', source: 'tool', toolId: snapTool.id, label: '快照引用工具' },
+            ],
+          },
+        ],
+      };
+
+      const forkPipelineBody = [
+        '```wb-pipeline',
+        'id=p-origin',
+        'name=原流水线',
+        'mode=fork',
+        'unit=u-fork-p',
+        'origin=p-origin',
+        'originName=原流水线',
+        '---',
+        JSON.stringify({ v: 1, kind: 'pipeline', pipeline: pipelineSnapshot }, null, 2),
+        '```',
+      ].join('\n');
+
+      const forkToolBody = [
+        '```wb-tool',
+        'id=missing-origin-tool',
+        'name=已删来源工具',
+        'mode=fork',
+        'unit=u-fork-t',
+        'origin=missing-origin-tool',
+        'originName=已删来源工具',
+        '---',
+        JSON.stringify(
+          {
+            v: 1,
+            kind: 'tool',
+            tool: { sourceId: 'missing-origin-tool', name: '已删来源工具', type: 'command' },
+          },
+          null,
+          2,
+        ),
+        '```',
+      ].join('\n');
+
+      const deps = envF.service.collect([
+        makeNote('n-fp', forkPipelineBody),
+        makeNote('n-ft', forkToolBody),
+      ]);
+      // origin 不作为依赖（fork 工具围栏不产生引用/未解析；fork 流水线围栏不引用 p-origin）
+      assert.ok(!deps.refs.some((r) => r.refValue === 'p-origin'));
+      assert.ok(!deps.refs.some((r) => r.refValue === 'missing-origin-tool'));
+      assert.equal(deps.unresolved, undefined);
+      // 快照内的 toolId 仍被收集
+      const snapRef = deps.refs.find((r) => r.refValue === snapTool.id);
+      assert.ok(snapRef && snapRef.kind === 'tool' && snapRef.refBy === 'id');
+      assert.ok(deps.tools.some((t) => t.sourceId === snapTool.id));
+      // fork 工具围栏（快照无 toolId）→ 无 pipeline、无额外工具
+      assert.equal(deps.pipelines.length, 0);
+
+      // rewriteNoteRefs：fork 围栏元数据不改写；快照内 toolId 按 entityMap.tools 映射
+      const map: EntityMap = {
+        tools: { 'old-tool': { id: 'new-tool', name: '新工具' } },
+        pipelines: {},
+      };
+      const rewriteBody = [
+        '```wb-pipeline',
+        'id=old-origin',
+        'name=原流水线',
+        'mode=fork',
+        'unit=u-r',
+        'origin=old-origin',
+        'originName=原流水线',
+        '---',
+        JSON.stringify(
+          {
+            v: 1,
+            kind: 'pipeline',
+            pipeline: {
+              sourceId: 'old-origin',
+              name: '原流水线',
+              description: '',
+              steps: [
+                {
+                  id: 's1',
+                  name: 'step',
+                  kind: 'script',
+                  mode: 'serial',
+                  scripts: [{ id: 'sc1', source: 'tool', toolId: 'old-tool', label: '旧工具' }],
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+        '```',
+      ].join('\n');
+      const rewritten = envF.service.rewriteNoteRefs(rewriteBody, map);
+      assert.ok(rewritten.includes('id=old-origin'));
+      assert.ok(rewritten.includes('origin=old-origin'));
+      assert.ok(rewritten.includes('"toolId": "new-tool"'));
+      assert.ok(!rewritten.includes('"old-tool"'));
+      // 改写后仍是合法可解析的 fork 围栏
+      const block = scanEmbedFences(rewritten)[0];
+      assert.equal(block.spec.mode, 'fork');
+      assert.equal(block.spec.snapshot?.pipeline?.steps[0].scripts[0].toolId, 'new-tool');
+    }
 
     console.log('note.dependency.service.test: OK');
   } finally {

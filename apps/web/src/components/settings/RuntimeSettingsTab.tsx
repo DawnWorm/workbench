@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RuntimeKind, RuntimeSettings, Settings, Tool } from '@workbench/shared';
 import { api } from '../../api/client';
+import { clearHomePathCache } from '../../hooks/useHomePath';
 import { useI18n } from '../../i18n';
 import { CollapsibleField, EnvEditor } from '../runtime/fields';
 
@@ -109,6 +110,7 @@ export function RuntimeSettingsTab() {
           home: { path: homePath.trim(), source: homeSource, checkedAt: homeCheckedAt },
         },
       });
+      clearHomePathCache();
       setMsg(t('settings.runtime.saved'));
     } catch (e) {
       setMsg((e as Error).message);

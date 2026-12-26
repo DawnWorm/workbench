@@ -242,6 +242,31 @@ export const IconLanguage = wrap(
 );
 
 /** 刷新 / 重新检测 */
+/** 保存（另存为实体） */
+export const IconSave = wrap(
+  <>
+    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+    <path d="M17 21v-8H7v8" />
+    <path d="M7 3v5h8" />
+  </>,
+);
+
+/** 撤销 / 还原（还原为引用） */
+export const IconUndo = wrap(
+  <>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </>,
+);
+
+/** 调节滑块（在笔记中调整命令 / 步骤） */
+export const IconSliders = wrap(
+  <>
+    <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
+    <path d="M1 14h6M9 8h6M17 16h6" />
+  </>,
+);
+
 export const IconRefresh = wrap(
   <>
     <path d="M21 12a9 9 0 1 1-3-6.7" />

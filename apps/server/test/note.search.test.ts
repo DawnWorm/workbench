@@ -95,6 +95,49 @@ function main(): void {
     assert.equal(searchNotes(docs, 'alpha', undefined, 3).length, 3);
   }
 
+  // 派生（fork）围栏内容不参与检索匹配（快照里的命令不污染结果）；引用围栏与正文照常命中
+  {
+    const snap = {
+      v: 1,
+      kind: 'tool',
+      tool: {
+        sourceId: 't-x',
+        name: '本地副本',
+        type: 'command',
+        command: {
+          start: {
+            steps: [
+              { name: 's', type: 'inline', command: 'echo FORKSEARCHMARK', shell: 'bash', timeout: 0, display: 'background', onFail: 'abort' },
+            ],
+          },
+          stop: { steps: [] },
+          healthChecks: [],
+        },
+      },
+    };
+    const forkBody = [
+      '# 笔记',
+      '',
+      '```wb-tool',
+      'id=t-x',
+      'name=本地副本',
+      'mode=fork',
+      'unit=u-s',
+      'origin=t-x',
+      'originName=本地副本',
+      '---',
+      JSON.stringify(snap, null, 2),
+      '```',
+      '',
+      '普通正文',
+    ].join('\n');
+    const docs = [doc('f', { name: 'fork note' }, forkBody)];
+    assert.equal(searchNotes(docs, 'FORKSEARCHMARK').length, 0);
+    // 普通正文仍可命中
+    assert.equal(searchNotes(docs, '普通正文').length, 1);
+    assert.equal(searchNotes(docs, '普通正文')[0].matchedFields.includes('body'), true);
+  }
+
   console.log('note.search.test: OK');
 }
 

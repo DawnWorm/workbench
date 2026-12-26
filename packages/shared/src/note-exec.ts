@@ -8,6 +8,7 @@
  */
 
 import type { ToolParam } from './index';
+import { parseEmbedFence, type EmbedSnapshot } from './note-embed';
 
 // ============================================================
 // 执行域类型
@@ -39,6 +40,15 @@ export interface NoteExecUnit {
   /** 单元起始行号（0 基），用于排序与定位 */
   line: number;
   label?: string;
+  /** 围栏 unit= 指定的笔记内单元 id（fork 必填；缺省沿用 id / name） */
+  unitKey?: string;
+  /** 派生快照：存在时执行走本地快照，不再查实体 */
+  local?: EmbedSnapshot;
+  /** 派生来源实体 id / 名称（溯源与 secret 回源；不参与依赖解析） */
+  origin?: string;
+  originName?: string;
+  /** 来源为裸 `wb-tool` / `wb-pipeline` 嵌入围栏（引用态或派生态；非 wb-exec 注释块） */
+  viaFence?: boolean;
 }
 
 export interface NoteExecParseResult {
@@ -269,6 +279,17 @@ export interface NoteExecVariant {
   line: number;
   startLine: number;
   endLine: number;
+  /** 围栏 unit= 指定的笔记内单元 id */
+  unitKey?: string;
+  /** 派生快照（存在时执行走本地快照） */
+  local?: EmbedSnapshot;
+  /** 派生来源实体 id / 名称 */
+  origin?: string;
+  originName?: string;
+  /** `mode=fork` 但快照损坏（不产出可执行单元） */
+  broken?: boolean;
+  /** 来源为裸 `wb-tool` / `wb-pipeline` 嵌入围栏（非 wb-exec 注释块） */
+  viaFence?: boolean;
 }
 
 export interface NoteExecVariantScan {
@@ -368,7 +389,7 @@ export function parseNoteExecVariants(body: string): NoteExecVariantScan {
       continue;
     }
 
-    // 兼容：无注释的 wb-tool / wb-pipeline 围栏 → 通用实体单元
+    // 兼容：无注释的 wb-tool / wb-pipeline 围栏 → 通用实体单元（含 fork 快照）
     const fence = fenceStart(lines[i]);
     if (fence) {
       const kind = fence.lang === 'wb-tool' ? 'tool' : fence.lang === 'wb-pipeline' ? 'pipeline' : undefined;
@@ -381,21 +402,27 @@ export function parseNoteExecVariants(body: string): NoteExecVariantScan {
       }
       if (j < lines.length) j += 1;
       if (kind) {
-        const kv: Record<string, string> = {};
-        for (const line of bodyLines) {
-          const eq = line.indexOf('=');
-          if (eq < 0) continue;
-          kv[line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).trim();
-        }
-        const id = (kv.id || kv.name || '').trim();
-        if (id) {
+        const spec = parseEmbedFence(fence.lang, bodyLines.join('\n'));
+        if (spec) {
+          // 单元 id 取值顺序：unit（fork 指定）→ id → name；避免同实体多围栏被合并
+          const unitKey = spec.unit?.trim() || undefined;
+          const id = unitKey || spec.id || spec.name || '';
+          const isFork = spec.mode === 'fork';
+          const origin = spec.origin || spec.id || '';
+          const originName = spec.originName || spec.name || '';
           variants.push({
             id,
+            ...(unitKey ? { unitKey } : {}),
             condition: 'any',
             kind,
-            entityId: kv.id || id,
-            entityName: kv.name,
-            refBy: kv.id ? 'id' : 'name',
+            entityId: spec.id || spec.name,
+            entityName: spec.name,
+            refBy: spec.id ? 'id' : 'name',
+            ...(isFork && origin ? { origin } : {}),
+            ...(isFork && originName ? { originName } : {}),
+            ...(spec.snapshot ? { local: spec.snapshot } : {}),
+            ...(spec.broken ? { broken: true } : {}),
+            viaFence: true,
             line: startLine,
             startLine,
             endLine: j,
@@ -439,9 +466,15 @@ export function parseNoteExecUnits(body: string, platform: ExecPlatform): NoteEx
   const chosenByLine = new Map<number, { unit: NoteExecUnit; state: 'selected' | 'skipped'; reason?: string }>();
 
   for (const group of ordered) {
-    const platformHit = group.find((v) => v.condition === platform);
-    const anyHit = group.find((v) => v.condition === 'any');
-    const chosen = platformHit ?? anyHit ?? group[0];
+    const live = group.filter((v) => !v.broken);
+    if (live.length === 0) {
+      // 整组损坏（fork 快照不可解析）：不产出执行单元，仅记 skipped；对应行仍被消费不进 markdown
+      skipped.push({ id: group[0].id, reason: 'invalid' });
+      continue;
+    }
+    const platformHit = live.find((v) => v.condition === platform);
+    const anyHit = live.find((v) => v.condition === 'any');
+    const chosen = platformHit ?? anyHit ?? live[0];
     const available = Boolean(platformHit ?? anyHit);
 
     const unit: NoteExecUnit = {
@@ -454,6 +487,11 @@ export function parseNoteExecUnits(body: string, platform: ExecPlatform): NoteEx
       entityName: chosen.entityName,
       line: chosen.line,
       label: chosen.label,
+      ...(chosen.unitKey ? { unitKey: chosen.unitKey } : {}),
+      ...(chosen.local ? { local: chosen.local } : {}),
+      ...(chosen.origin ? { origin: chosen.origin } : {}),
+      ...(chosen.originName ? { originName: chosen.originName } : {}),
+      ...(chosen.viaFence ? { viaFence: true } : {}),
     };
     units.push(unit);
     if (available) selected.push(unit);
@@ -506,4 +544,83 @@ export function currentExecPlatform(platform?: string): ExecPlatform {
   if (value === 'win32' || value === 'win') return 'win';
   if (value === 'darwin' || value === 'mac') return 'mac';
   return 'linux';
+}
+
+// ============================================================
+// 插入位置保护（拖拽 / 点击插入工具、流水线、执行块时避免劈开既有块）
+// ============================================================
+
+/**
+ * 计算安全的插入偏移：
+ * - 若提供了选区结束位置（`selectionEnd > offset`），以选区结束处为基准（选中区域后追加）；
+ * - 若落点在执行块（`wb-exec` 注释块 / `wb-tool` / `wb-pipeline` 围栏）或普通代码围栏内部，
+ *   自动后移到该块结束之后（块后第一行行首），避免插入内容劈开围栏 / 快照 JSON；
+ * - 多个块嵌套时取最外层块的结束位置。
+ */
+export function safeNoteInsertOffset(body: string, offset: number, selectionEnd?: number): number {
+  const clamp = (value: number): number => Math.max(0, Math.min(value, body.length));
+  let pos = clamp(offset);
+  if (selectionEnd !== undefined) {
+    const end = clamp(selectionEnd);
+    if (end > pos) pos = end;
+  }
+
+  const lines = body.split('\n');
+  const lineStart: number[] = [];
+  let acc = 0;
+  for (const line of lines) {
+    lineStart.push(acc);
+    acc += line.length + 1;
+  }
+  const blockStart = (line: number): number => lineStart[line] ?? body.length;
+  const blockEnd = (endLine: number): number =>
+    endLine < lines.length ? (lineStart[endLine] ?? body.length) : body.length;
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  const addRange = (startLine: number, endLine: number): void => {
+    const start = blockStart(startLine);
+    const end = blockEnd(endLine);
+    if (end > start) ranges.push({ start, end });
+  };
+
+  // 1) 执行块：wb-exec 注释块（含可读正文 / 代码围栏）与裸 wb-tool / wb-pipeline 围栏
+  for (const variant of parseNoteExecVariants(body).variants) {
+    addRange(variant.startLine, variant.endLine);
+  }
+
+  // 2) 普通 Markdown 围栏（任意语言 / 未闭合围栏）：按开闭围栏行配对
+  let i = 0;
+  while (i < lines.length) {
+    const open = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (!open) {
+      i += 1;
+      continue;
+    }
+    const marker = open[1];
+    let j = i + 1;
+    while (j < lines.length) {
+      const trimmed = lines[j].trim();
+      if (trimmed.startsWith(marker[0])) {
+        const close = /^(`{3,}|~{3,})\s*$/.exec(trimmed);
+        if (close && close[1][0] === marker[0] && close[1].length >= marker.length) {
+          j += 1;
+          break;
+        }
+      }
+      j += 1;
+    }
+    addRange(i, j);
+    i = j;
+  }
+
+  // 落点在块内部（非块首）→ 后移到块尾；循环处理嵌套
+  for (let guard = 0; guard < 8; guard += 1) {
+    let moved = -1;
+    for (const range of ranges) {
+      if (pos > range.start && pos < range.end) moved = Math.max(moved, range.end);
+    }
+    if (moved < 0 || moved === pos) break;
+    pos = moved;
+  }
+  return pos;
 }

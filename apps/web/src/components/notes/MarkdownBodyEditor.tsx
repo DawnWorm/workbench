@@ -10,10 +10,11 @@ import {
   type ClipboardEvent,
   type ReactNode,
 } from 'react';
+import { safeNoteInsertOffset } from '@workbench/shared';
 import { useI18n } from '../../i18n';
 import { AutoGrowTextarea } from '../AutoGrowTextarea';
 import { EnhancedMarkdown } from '../markdown/EnhancedMarkdown';
-import { replaceEmbedFence } from '../markdown/embedParser';
+import { replaceEmbedFence, replaceEmbedSpec, type EmbedSpec } from '../markdown/embedParser';
 import { IconExternal, IconSyncScroll } from '../Icons';
 import {
   applyEditorAction,
@@ -132,6 +133,9 @@ function textareaOffsetFromPoint(textarea: HTMLTextAreaElement, x: number, y: nu
   // 文本起点（镜像 div 无内边距，故按 textarea 的边框 + 内边距 + 滚动量换算）
   const originX = rect.left + borderLeft + padLeft - textarea.scrollLeft;
   const originY = rect.top + borderTop + padTop - textarea.scrollTop;
+  // 落点换算为正文内容坐标系（与 topAt / left 同基准）
+  const localX = x - originX;
+  const localY = y - originY;
   const topAt = (offset: number) => {
     textNode.data = value.slice(0, offset);
     return marker.getBoundingClientRect().top - originY;
@@ -142,7 +146,7 @@ function textareaOffsetFromPoint(textarea: HTMLTextAreaElement, x: number, y: nu
   let hi = value.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (topAt(mid) > y) hi = mid;
+    if (topAt(mid) > localY) hi = mid;
     else lo = mid + 1;
   }
   const lineEnd = lo;
@@ -165,12 +169,12 @@ function textareaOffsetFromPoint(textarea: HTMLTextAreaElement, x: number, y: nu
     const mid = (lo + hi) >> 1;
     textNode.data = value.slice(0, mid);
     const left = marker.getBoundingClientRect().left - originX;
-    const distance = Math.abs(left - x);
+    const distance = Math.abs(left - localX);
     if (distance < bestDistance) {
       bestDistance = distance;
       best = mid;
     }
-    if (left < x) lo = mid + 1;
+    if (left < localX) lo = mid + 1;
     else hi = mid - 1;
   }
 
@@ -284,11 +288,19 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
 
     /** 保存嵌入卡片本地内容：只改正文里的围栏，不回写原工具 / 流水线 */
     const updateEmbedContent = (language: string, raw: string, content: string | undefined) => {
-      const base = mergeEditing();
-      const next = replaceEmbedFence(base, language, raw, content);
-      if (next === base) return;
+      const next = replaceEmbedFence(mergeEditing(), language, raw, content);
+      if (next === mergeEditing()) return;
       setBlockEdit(null);
       setBody(next);
+    };
+
+    /** 写回完整嵌入描述：派生（fork）保存 / 还原为引用（同样只改正文，不回写实体） */
+    const updateEmbedSpec = (language: string, raw: string, next: EmbedSpec) => {
+      const base = mergeEditing();
+      const out = replaceEmbedSpec(base, language, raw, next);
+      if (out === base) return;
+      setBlockEdit(null);
+      setBody(out);
     };
 
     const preview = useMemo(
@@ -298,6 +310,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
           resolveUrl={resolveUrl}
           editableEmbeds={editableEmbeds}
           onUpdateEmbed={updateEmbedContent}
+          onUpdateEmbedSpec={updateEmbedSpec}
         />
       ),
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -360,15 +373,23 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       cursorRef.current = { start: pos, end: pos };
     };
 
-    /** 当前插入位置：源码/分栏取光标；超级模式取当前块光标或正文末尾 */
+    /**
+     * 当前插入位置：源码/分栏取光标（有选区取选区末尾）；超级模式取当前块光标或正文末尾。
+     * 统一经 `safeNoteInsertOffset`：落点在执行块 / 围栏内部时自动后移到块尾（选中块则在其后追加），
+     * 避免插入工具 / 流水线 / 执行块时劈开既有块（尤其是 fork 快照 JSON）。
+     */
     const insertionOffset = (): number => {
       if (mode === 'super') {
         if (!blockEdit) return body.length;
         const block = blockDoc.blocks[blockEdit.index];
         if (!block) return mergeEditing().length;
-        return block.start + Math.min(blockEdit.caret, block.text.length);
+        return safeNoteInsertOffset(
+          mergeEditing(),
+          block.start + Math.min(blockEdit.caret, block.text.length),
+        );
       }
-      return cursorRef.current.start;
+      const sel = cursorRef.current;
+      return safeNoteInsertOffset(body, sel.start, sel.end);
     };
 
     /**
@@ -462,7 +483,8 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
           }
           const el = bodyRef.current;
           const sel = el ? { start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 } : cursorRef.current;
-          const res = insertEmbedTool(body, sel, kind, id, name);
+          const caret = safeNoteInsertOffset(body, sel.start, sel.end);
+          const res = insertEmbedTool(body, { start: caret, end: caret }, kind, id, name);
           setBody(res.text);
           cursorRef.current = res.selection;
           requestAnimationFrame(() => {
@@ -503,7 +525,13 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
             return;
           }
           let next = body;
-          let caret = offset ?? cursorRef.current.start;
+          const rawStart = offset ?? cursorRef.current.start;
+          // 安全插入位：拖放落点 / 光标落在执行块或围栏内部时后移到块尾；有选区则追加到选区后
+          const caretBase =
+            offset === undefined
+              ? safeNoteInsertOffset(body, rawStart, cursorRef.current.end)
+              : safeNoteInsertOffset(body, rawStart);
+          let caret = caretBase;
           for (const item of items) {
             const res = insertEmbedTool(next, { start: caret, end: caret }, item.kind, item.id, item.name);
             next = res.text;
@@ -792,6 +820,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
                       resolveUrl={resolveUrl}
                       editableEmbeds={editableEmbeds}
                       onUpdateEmbed={updateEmbedContent}
+                      onUpdateEmbedSpec={updateEmbedSpec}
                     />
                   </div>
                 )}

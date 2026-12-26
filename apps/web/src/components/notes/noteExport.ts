@@ -1,4 +1,4 @@
-import type { Note, PipelineDef, PipelineScript, Tool } from '@workbench/shared';
+import { pipelineFromSnapshot, toolFromSnapshot, type Note, type PipelineDef, type PipelineScript, type Tool } from '@workbench/shared';
 import { gt } from '../../i18n';
 import { stripStepMarkers } from '../../pipeline/step-markdown';
 import {
@@ -122,9 +122,47 @@ async function pipelineBlocks(pipeline: PipelineDef): Promise<ResolvedBlock[]> {
 }
 
 /** 嵌入引用 → 可读块；解析失败时给出明确文案，绝不输出裸 id */
-async function embedBlocks(spec: EmbedSpec): Promise<ResolvedBlock[]> {
+/** 嵌入引用 → 可读块（导出 Word / PDF 共用；fork 按快照物化，不请求来源实体）—— 导出以便单测 */
+export async function embedBlocks(spec: EmbedSpec): Promise<ResolvedBlock[]> {
   const kindLabel = spec.kind === 'tool' ? gt('embed.typeTool') : gt('embed.typePipeline');
   const displayName = spec.name?.trim() || spec.id || gt('embed.notFound');
+  // 派生（fork）本地副本：按快照物化导出（不请求来源实体，来源已删也可导出；标注本地副本）
+  if (spec.mode === 'fork') {
+    const localLabel = gt('embed.localCopyBadge', { source: spec.originName ?? spec.origin ?? '' });
+    const snap = spec.snapshot;
+    const brokenHint: ResolvedBlock[] = [
+      { type: 'heading', level: 3, text: `${kindLabel} · ${displayName}` },
+      { type: 'paragraph', text: localLabel },
+      { type: 'paragraph', text: gt('embed.localBroken') },
+    ];
+    if (spec.broken || !snap || (snap.kind === 'tool' && !snap.tool) || (snap.kind === 'pipeline' && !snap.pipeline)) {
+      return brokenHint;
+    }
+    if (snap.kind === 'tool' && snap.tool) {
+      const tool = toolFromSnapshot(snap.tool, { id: spec.unit ?? `fork:${spec.origin ?? displayName}` });
+      const blocks: ResolvedBlock[] = [
+        { type: 'heading', level: 3, text: `${kindLabel} · ${tool.name}` },
+        { type: 'paragraph', text: localLabel },
+      ];
+      if (tool.description?.trim()) blocks.push({ type: 'paragraph', text: stripInline(tool.description) });
+      blocks.push(...toolBlocks(tool));
+      return blocks;
+    }
+    if (snap.kind === 'pipeline' && snap.pipeline) {
+      const pipeline = pipelineFromSnapshot(snap.pipeline, {
+        id: spec.unit ?? `fork:${spec.origin ?? displayName}`,
+      });
+      const blocks: ResolvedBlock[] = [
+        { type: 'heading', level: 3, text: `${kindLabel} · ${pipeline.name}` },
+        { type: 'paragraph', text: localLabel },
+      ];
+      const readableDescription = stripInline(stripStepMarkers(pipeline.description ?? ''));
+      if (readableDescription) blocks.push({ type: 'paragraph', text: readableDescription });
+      blocks.push(...(await pipelineBlocks(pipeline)));
+      return blocks;
+    }
+    return brokenHint;
+  }
   // 笔记内本地编辑过的内容：按本地内容导出，不读取实体
   if (spec.content?.trim()) {
     return [

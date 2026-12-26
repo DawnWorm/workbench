@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Note, NoteExecRequiredParam, NoteExecStartInput, NoteExecUnit } from '@workbench/shared';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  parseNoteExecUnits,
+  type Note,
+  type NoteExecRequiredParam,
+  type NoteExecStartInput,
+  type NoteExecUnit,
+  type RiskLevel,
+} from '@workbench/shared';
 import { notesApi } from '../../api/notes';
 import { translateSys, useI18n } from '../../i18n';
 import { useNoteExec } from '../../hooks/useNoteExec';
@@ -11,6 +18,9 @@ import { NoteExecHistory } from './NoteExecHistory';
 import { NoteExecMarkdown } from './NoteExecMarkdown';
 import { NoteExecPanel } from './NoteExecPanel';
 import { NoteExecParamModal } from './NoteExecParamModal';
+import { RiskConfirmHost, useRiskConfirm } from '../RiskConfirmHost';
+import { resolveNoteExecRisk } from './noteExecRisk';
+import { useHostPlatform } from '../../hooks/useHostPlatform';
 import { resolveNoteAssetUrl } from './noteMarkdown';
 
 export interface NotePreviewModalProps {
@@ -38,6 +48,9 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
   const [exporting, setExporting] = useState(false);
   const [execUnits, setExecUnits] = useState<NoteExecUnit[] | undefined>(undefined);
   const autoStarted = useRef(false);
+  const hostPlatform = useHostPlatform();
+  const riskConfirm = useRiskConfirm();
+  // 执行前按单元聚合最高风险统一确认一次（引用态 + 派生 + 代码，§10.4）
 
   // 手动打开执行面板时拉取当前平台可执行单元清单（autoRun 不展示清单，保持既有整篇执行）
   useEffect(() => {
@@ -72,8 +85,8 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
     }
   };
 
-  /** 执行前先收集参数：有用户参数则弹窗（统一 / 分表），否则直接开始 */
-  const requestStart = useCallback(
+  /** 实际开始：先收集参数：有用户参数则弹窗（统一 / 分表），否则直接开始 */
+  const doStart = useCallback(
     async (input: NoteExecStartInput = {}) => {
       setExecError(undefined);
       try {
@@ -89,6 +102,27 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
       }
     },
     [note.id, start],
+  );
+
+  const requestStart = useCallback(
+    async (input: NoteExecStartInput = {}) => {
+      let risk: RiskLevel = 'low';
+      let count = 1;
+      try {
+        const parsed = parseNoteExecUnitsForCount(note.body ?? '', hostPlatform, input);
+        count = parsed;
+        risk = await resolveNoteExecRisk(note.body ?? '', hostPlatform, input);
+      } catch {
+        risk = 'low';
+      }
+      riskConfirm.ask({
+        name: note.name,
+        risk,
+        detail: t('notes.exec.riskDetail', { count: String(count) }),
+        onConfirm: () => void doStart(input),
+      });
+    },
+    [note.body, hostPlatform, note.name, riskConfirm, doStart, t],
   );
 
   useEffect(() => {
@@ -198,6 +232,7 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
         </div>
 
         {showHistory && <NoteExecHistory noteId={note.id} onClose={() => setShowHistory(false)} />}
+        <RiskConfirmHost request={riskConfirm.request} onClose={riskConfirm.close} />
 
         {paramPrompt && (
           <NoteExecParamModal
@@ -213,4 +248,17 @@ export function NotePreviewModal({ note, onClose, autoRun, onExecState, onEdit }
       </div>
     </div>
   );
+}
+
+
+/** 目标单元数（风险提示用）：按 unitId / unitIds 过滤；无匹配按 1 */
+function parseNoteExecUnitsForCount(body: string, platform: Parameters<typeof parseNoteExecUnits>[1], input: NoteExecStartInput): number {
+  const selected = parseNoteExecUnits(body, platform).selected;
+  const wanted = input.unitId
+    ? [input.unitId]
+    : input.unitIds && input.unitIds.length > 0
+      ? input.unitIds
+      : null;
+  const targets = wanted ? selected.filter((unit) => wanted.includes(unit.id)) : selected;
+  return targets.length > 0 ? targets.length : 1;
 }

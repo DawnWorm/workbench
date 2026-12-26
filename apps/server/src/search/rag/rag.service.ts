@@ -20,6 +20,7 @@ import {
   type RagStatus,
   type SearchTypeGroup,
   type Settings,
+  stripForkFences,
 } from '@workbench/shared';
 import { withSearchDefaults } from '../../services/search.settings.js';
 import { openIndexDatabase } from '../index/queries.js';
@@ -256,7 +257,8 @@ export class RagService {
           } catch {
             continue;
           }
-          const body = (note.body ?? '').slice(0, MAX_NOTE_BODY_CHARS);
+          // 派生（fork）快照不进 RAG 分块（避免命令 / 路径污染检索）
+          const body = stripForkFences(note.body ?? '').slice(0, MAX_NOTE_BODY_CHARS);
           if (!body.trim()) continue;
           const bodyCoverage = coverageOf(body.toLowerCase(), plan.subterms);
           if (bodyCoverage === 0) continue;

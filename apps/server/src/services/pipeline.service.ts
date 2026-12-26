@@ -199,10 +199,14 @@ export class PipelineService {
    * key = `${scriptId}.${paramName}`。
    */
   requiredParams(id: string): PipelineRequiredParam[] {
-    const pipeline = this.get(id);
+    return this.requiredParamsOfDef(this.get(id));
+  }
+
+  /** 按内存流水线定义计算必填用户参数（fork 派生执行复用；key = `${scriptId}.${paramName}`） */
+  requiredParamsOfDef(pipeline: PipelineDef): PipelineRequiredParam[] {
     const result: PipelineRequiredParam[] = [];
-    for (const step of pipeline.steps) {
-      for (const script of step.scripts) {
+    for (const step of pipeline.steps ?? []) {
+      for (const script of step.scripts ?? []) {
         const params = this.paramsOf(script);
         for (const param of params) {
           if (param.mode !== 'user') continue;

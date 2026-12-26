@@ -24,7 +24,6 @@ import { ExternalNotesView } from '../components/notes/ExternalNotesView';
 import { NotePreviewModal } from '../components/notes/NotePreviewModal';
 import { NotebookManagerModal } from '../components/notes/NotebookManagerModal';
 import { NoteTransferModal } from '../components/notes/NoteTransferModal';
-import { RiskConfirmHost, useRiskConfirm } from '../components/RiskConfirmHost';
 import { groupNotesByNotebook, notebookOrderOf } from '../components/notes/noteGrouping';
 import { NoteColorDot } from '../components/notes/NoteColorDot';
 import { notify } from '../components/NoticeHost';
@@ -61,7 +60,6 @@ type Mode = 'normal' | 'deleteSingle' | 'deleteBatch' | 'categorize' | 'sort';
 /** 笔记列表页：分组、收藏区、视图切换、检索、批量操作、导入导出 */
 export function NotesPage() {
   const { t } = useI18n();
-  const risk = useRiskConfirm();
 
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
@@ -280,13 +278,9 @@ export function NotesPage() {
     }
   };
 
-  /** 执行前风险确认（§6.1 全局规范） */
+  /** 打开预览并整篇执行：执行前风险确认统一在预览弹框内按单元聚合进行（避免重复确认） */
   const openExec = (note: NoteSummary) => {
-    risk.ask({
-      name: note.name,
-      detail: t('search.entity.note'),
-      onConfirm: () => executeNoteNow(note),
-    });
+    void executeNoteNow(note);
   };
 
   const closePreview = () => {
@@ -830,7 +824,6 @@ export function NotesPage() {
         />
       )}
 
-      <RiskConfirmHost request={risk.request} onClose={risk.close} />
     </div>
   );
 }

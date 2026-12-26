@@ -1,8 +1,10 @@
 import { v4 as uuid } from 'uuid';
 import {
   parseNoteExecVariants,
+  replaceEmbedSpec,
   scanEmbedFences,
   type DependencyApplyResult,
+  type EmbedSnapshot,
   type DependencyConflict,
   type DependencyResolution,
   type EntityMap,
@@ -103,18 +105,51 @@ export class NoteDependencyService {
       unresolved.push(item);
     };
 
+    /** 派生快照内 `source='tool'` 脚本的 toolId 仍按引用收集（origin 本身不算依赖） */
+    const addSnapshotToolRefs = (
+      noteId: string,
+      snapshot: EmbedSnapshot,
+      source: 'exec' | 'embed',
+    ): void => {
+      if (snapshot.kind !== 'pipeline' || !snapshot.pipeline) return;
+      for (const step of snapshot.pipeline.steps ?? []) {
+        for (const script of step.scripts ?? []) {
+          if (script.source !== 'tool' || !script.toolId) continue;
+          const toolId = script.toolId;
+          const refKey = `${noteId}\u0000tool\u0000id\u0000${toolId}`;
+          if (!refKeys.has(refKey)) {
+            refKeys.add(refKey);
+            refs.push({ noteId, kind: 'tool', refBy: 'id', refValue: toolId, source });
+          }
+          const hit = toolById.get(toolId);
+          if (hit) toolHits.set(hit.id, hit);
+          else addUnresolved({ noteId, kind: 'tool', refBy: 'id', refValue: toolId, reason: 'not-found' });
+        }
+      }
+    };
+
     for (const note of notes) {
       const body = typeof note.body === 'string' ? note.body : '';
       const candidates: RefCandidate[] = [];
 
       for (const variant of parseNoteExecVariants(body).variants) {
         if (variant.kind !== 'tool' && variant.kind !== 'pipeline') continue;
+        // 派生（fork）单元：不依赖 origin；快照内 toolId 仍收集
+        if (variant.local) {
+          addSnapshotToolRefs(note.id, variant.local, 'exec');
+          continue;
+        }
         const refBy = variant.refBy ?? (variant.entityId ? 'id' : 'name');
         const refValue = refBy === 'id' ? variant.entityId : variant.entityName ?? variant.entityId;
         if (!refValue) continue;
         candidates.push({ kind: variant.kind, refBy, refValue, source: 'exec' });
       }
       for (const block of scanEmbedFences(body)) {
+        // 派生（fork）围栏：不依赖 origin；快照内 toolId 仍收集
+        if (block.spec.mode === 'fork') {
+          if (block.spec.snapshot) addSnapshotToolRefs(note.id, block.spec.snapshot, 'embed');
+          continue;
+        }
         if (block.spec.id) {
           candidates.push({ kind: block.spec.kind, refBy: 'id', refValue: block.spec.id, source: 'embed' });
         } else if (block.spec.name) {
@@ -429,6 +464,8 @@ export class NoteDependencyService {
    */
   rewriteNoteRefs(body: string, entityMap?: EntityMap | null): string {
     if (!entityMap) return body;
+    // 先映射派生快照内引用的工具（JSON 快照里的 script.toolId）；origin 本身不改写
+    body = this.rewriteForkSnapshotToolIds(body, entityMap);
     const lines = body.split('\n');
     const edits = new Map<number, string>();
 
@@ -451,6 +488,7 @@ export class NoteDependencyService {
 
     // 1) 嵌入围栏（含裸 wb-tool / wb-pipeline 围栏的 id / name 引用）
     for (const block of scanEmbedFences(body)) {
+      if (block.spec.mode === 'fork') continue; // 派生围栏的 origin 不参与改写
       const map = block.spec.kind === 'tool' ? entityMap.tools : entityMap.pipelines;
       const closed = /^\s{0,3}(`{3,}|~{3,})\s*$/.test(lines[block.endLine] ?? '');
       const rawStart = block.startLine + 1;
@@ -471,6 +509,7 @@ export class NoteDependencyService {
     // 2) 注释实体执行单元：`<!-- wb-exec ... entity=<kind>:<id> ... -->`
     for (const variant of parseNoteExecVariants(body).variants) {
       if (variant.kind !== 'tool' && variant.kind !== 'pipeline') continue;
+      if (variant.local) continue; // 派生单元不参与引用改写
       if (variant.refBy !== 'id' || !variant.entityId) continue;
       const line = lines[variant.startLine] ?? '';
       if (!/^\s*<!--\s*wb-exec\b/.test(line)) continue; // 裸围栏已由嵌入扫描处理
@@ -487,6 +526,48 @@ export class NoteDependencyService {
     const out = [...lines];
     for (const [idx, text] of edits) out[idx] = text;
     return out.join('\n');
+  }
+
+  /** 改写派生快照内 `source='tool'` 脚本的 toolId（按 entityMap.tools 映射；无变化原样返回） */
+  private rewriteForkSnapshotToolIds(body: string, entityMap: EntityMap): string {
+    if (!entityMap.tools) return body;
+    let current = body;
+    for (let guard = 0; guard < 50; guard += 1) {
+      const blocks = scanEmbedFences(current).filter(
+        (block) =>
+          block.spec.mode === 'fork' &&
+          block.spec.snapshot?.kind === 'pipeline' &&
+          Boolean(block.spec.snapshot.pipeline),
+      );
+      let changed = false;
+      for (const block of blocks) {
+        const snap = block.spec.snapshot!;
+        const pipeline = snap.pipeline!;
+        let dirty = false;
+        const steps = (pipeline.steps ?? []).map((step) => ({
+          ...step,
+          scripts: (step.scripts ?? []).map((script) => {
+            if (script.source !== 'tool' || !script.toolId) return script;
+            const mapped = entityMap.tools?.[script.toolId];
+            if (mapped && mapped.id && mapped.id !== script.toolId) {
+              dirty = true;
+              return { ...script, toolId: mapped.id };
+            }
+            return script;
+          }),
+        }));
+        if (!dirty) continue;
+        const nextSpec = {
+          ...block.spec,
+          snapshot: { ...snap, pipeline: { ...pipeline, steps } },
+        };
+        current = replaceEmbedSpec(current, block.language, block.raw, nextSpec);
+        changed = true;
+        break; // 围栏正文已变化，重新扫描
+      }
+      if (!changed) return current;
+    }
+    return current;
   }
 
   // ---------- 内部 ----------

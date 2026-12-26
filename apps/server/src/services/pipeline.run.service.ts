@@ -89,8 +89,21 @@ export class PipelineRunService extends EventEmitter {
   // ---------- 同步段 ----------
 
   async start(pipelineId: string, args?: Record<string, string>): Promise<{ runId: string }> {
-    const { pipelines, tools, settings } = this.deps;
-    const pipeline = pipelines.get(pipelineId);
+    const pipeline = this.deps.pipelines.get(pipelineId);
+    return this.startWithDef(pipeline, args);
+  }
+
+  /**
+   * 按内存定义启动（笔记派生 fork 用：不落库、不要求实体存在）。
+   * `opts.runKey` 用作运行记录的 pipelineId（如 `fork:<noteId>:<unitKey>`），缺省用 `pipeline.id`。
+   */
+  async startWithDef(
+    pipeline: PipelineDef,
+    args?: Record<string, string>,
+    opts: { runKey?: string } = {},
+  ): Promise<{ runId: string }> {
+    const { tools, settings } = this.deps;
+    const runKey = opts.runKey ?? pipeline.id;
 
     const home = resolveHomePath(settings.get());
     if (!home) throw new ValidationError('sys:homeRequired');
@@ -148,7 +161,7 @@ export class PipelineRunService extends EventEmitter {
 
     const run: PipelineRun = {
       id: uuid(),
-      pipelineId: pipeline.id,
+      pipelineId: runKey,
       pipelineName: pipeline.name,
       status: 'running',
       currentStepIndex: 0,

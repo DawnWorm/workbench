@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
+import { loadHomePath } from '../hooks/useHomePath';
+import { toHomeVariable } from '../paths';
 
 /**
  * 路径输入 + 系统原生选择器按钮。
  * 点击「选择文件 / 浏览文件夹」→ 后端弹出系统对话框 → 选中后回填绝对路径。
+ * homeVariable=true 时，选中的路径若位于本机 Home 下，会把 Home 前缀替换为 `${WB_HOME}`。
  */
 export function PathPickerInput({
   value,
@@ -12,12 +15,15 @@ export function PathPickerInput({
   kinds,
   placeholder,
   onBlur,
+  homeVariable = false,
 }: {
   value: string;
   onChange: (path: string) => void;
   kinds: ('file' | 'folder')[];
   placeholder?: string;
   onBlur?: () => void;
+  /** 仅用于执行期会展开 WB_HOME 的字段（如步骤工作目录） */
+  homeVariable?: boolean;
 }) {
   const [picking, setPicking] = useState<'file' | 'folder' | null>(null);
   const [error, setError] = useState('');
@@ -29,7 +35,8 @@ export function PathPickerInput({
     try {
       const res = await api.pickPath<{ canceled: boolean; paths: string[] }>(kind);
       if (!res.canceled && res.paths.length > 0) {
-        onChange(res.paths[0]);
+        const picked = res.paths[0];
+        onChange(homeVariable ? toHomeVariable(picked, await loadHomePath()) : picked);
       }
     } catch (e) {
       setError((e as Error).message);

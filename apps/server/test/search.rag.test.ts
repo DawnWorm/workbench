@@ -216,11 +216,62 @@ const note: Note = {
   updatedAt: Date.now(),
 };
 const noteSummary: NoteSummary = note;
+// 派生（fork）笔记：正文含 fork 围栏，快照命令里的唯一标记不应进入 RAG 分块
+const forkSnap = {
+  v: 1,
+  kind: 'tool',
+  tool: {
+    sourceId: 't-rag',
+    name: 'RAG 本地副本',
+    type: 'command',
+    command: {
+      start: {
+        steps: [
+          {
+            name: 's',
+            type: 'inline',
+            command: 'echo FORKRAGTOKEN-smoke',
+            shell: 'bash',
+            timeout: 0,
+            display: 'background',
+            onFail: 'abort',
+          },
+        ],
+      },
+      stop: { steps: [] },
+      healthChecks: [],
+    },
+  },
+};
+const forkNote: Note = {
+  id: 'note-fork',
+  name: '派生笔记',
+  description: '',
+  body: [
+    '# 部署派生',
+    '',
+    '```wb-tool',
+    'id=t-rag',
+    'name=RAG 本地副本',
+    'mode=fork',
+    'unit=u-rag',
+    'origin=t-rag',
+    'originName=RAG 本地副本',
+    '---',
+    JSON.stringify(forkSnap, null, 2),
+    '```',
+    '',
+    '普通正文：部署与派生说明',
+  ].join('\n'),
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
 const notes = {
-  list: () => [noteSummary],
+  list: () => [noteSummary, forkNote],
   get: (id: string) => {
-    if (id !== note.id) throw new Error('not found');
-    return note;
+    if (id === note.id) return note;
+    if (id === forkNote.id) return forkNote;
+    throw new Error('not found');
   },
 };
 
@@ -302,6 +353,25 @@ const rag = makeService();
   assert.equal(noteChunk?.noteId, note.id);
   assert.ok(noteChunk?.citation.startsWith(`note:${note.id}#L`));
   assert.ok(result.docs.some((doc) => doc.noteId === note.id));
+}
+
+// 4.4b 派生（fork）笔记：快照内容不进入 RAG 分块（唯一标记不命中；普通正文仍可命中）
+{
+  const result = await rag.retrieve(
+    { query: 'FORKRAGTOKEN', keywords: ['FORKRAGTOKEN'], includeNotes: true, includeOcr: false },
+    { dirs: [scope], types: ['text', 'code'] },
+  );
+  assert.equal(result.chunks.some((chunk) => chunk.source === 'note' && chunk.noteId === forkNote.id), false, 'fork 快照内容不入 RAG 分块');
+  assert.equal(result.chunks.some((chunk) => chunk.text.includes('FORKRAGTOKEN')), false);
+  // 同笔记普通正文仍可命中
+  const plain = await rag.retrieve(
+    { query: '派生说明', keywords: ['派生说明'], includeNotes: true, includeOcr: false },
+    { dirs: [scope], types: ['text', 'code'] },
+  );
+  const hit = plain.chunks.find((chunk) => chunk.source === 'note' && chunk.noteId === forkNote.id);
+  assert.ok(hit, 'fork 笔记普通正文仍可被 RAG 命中');
+  assert.ok(hit?.text.includes('派生说明'));
+  assert.equal(hit?.text.includes('FORKRAGTOKEN'), false);
 }
 
 // 4.5 ocr_pending 跳过 + 降级

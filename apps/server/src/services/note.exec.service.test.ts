@@ -42,6 +42,8 @@ const DEFAULT_CONFIG: NoteExecRuntimeConfig = {
   outputLimitBytes: 1024,
   defaultOnFail: 'abort',
   logRetentionDays: 30,
+  forkSizeLimitBytes: 8192,
+  forkSizeLimitSteps: 20,
 };
 
 function codeUnit(id: string, language = 'python'): string {
@@ -80,6 +82,7 @@ interface HarnessOptions {
   toolRunGet?: (runId: string) => unknown;
   pipelinesGet?: (id: string) => unknown;
   pipelinesRequiredParams?: (id: string) => unknown[];
+  requiredParamsOfDef?: (def: unknown) => unknown[];
 }
 
 interface Harness {
@@ -89,6 +92,7 @@ interface Harness {
   kernelCalls: Array<{ noteId: string; language: string; code: string }>;
   executorCalls: Array<{ toolId: string; args?: Record<string, unknown> }>;
   pipelineStarts: Array<{ pipelineId: string; args?: Record<string, string> }>;
+  pipelineDefStarts: Array<{ def: unknown; args?: Record<string, string>; runKey?: string }>;
   disposed: string[];
   unitRows: NoteExecUnitRunRow[];
   sessionId: string;
@@ -100,6 +104,7 @@ function createHarness(options: HarnessOptions): Harness {
   const kernelCalls: Array<{ noteId: string; language: string; code: string }> = [];
   const executorCalls: Array<{ toolId: string; args?: Record<string, unknown> }> = [];
   const pipelineStarts: Array<{ pipelineId: string; args?: Record<string, string> }> = [];
+  const pipelineDefStarts: Array<{ def: unknown; args?: Record<string, string>; runKey?: string }> = [];
   const disposed: string[] = [];
   const unitRows: NoteExecUnitRunRow[] = [];
   let endResolve: () => void = () => undefined;
@@ -146,6 +151,15 @@ function createHarness(options: HarnessOptions): Harness {
       setImmediate(() => pipelineRunsEmitter.emit('progress', { runId: 'pr1', status: 'succeeded' }));
       return { runId: 'pr1' };
     },
+    startWithDef: async (
+      def: unknown,
+      args?: Record<string, string>,
+      opts?: { runKey?: string },
+    ) => {
+      pipelineDefStarts.push({ def, args, runKey: opts?.runKey });
+      setImmediate(() => pipelineRunsEmitter.emit('progress', { runId: 'prf1', status: 'succeeded' }));
+      return { runId: 'prf1' };
+    },
     cancel: () => undefined,
   }) as unknown as PipelineRunService;
 
@@ -156,6 +170,10 @@ function createHarness(options: HarnessOptions): Harness {
     },
     requiredParams: (id: string) => {
       if (options.pipelinesRequiredParams) return options.pipelinesRequiredParams(id);
+      return [];
+    },
+    requiredParamsOfDef: (def: unknown) => {
+      if (options.requiredParamsOfDef) return options.requiredParamsOfDef(def);
       return [];
     },
   } as unknown as PipelineService;
@@ -237,6 +255,7 @@ function createHarness(options: HarnessOptions): Harness {
     kernelCalls,
     executorCalls,
     pipelineStarts,
+    pipelineDefStarts,
     disposed,
     unitRows,
     get sessionId() {
@@ -802,6 +821,357 @@ async function startAndWait(harness: Harness, input = {}): Promise<void> {
     starts.map((event) => event.unitId),
     ['u1', 'u2', 't1'],
   );
+}
+
+
+// ============================================================
+// fork（派生）单元：本地快照执行 / secret 回源与降级 / requiredParams
+// ============================================================
+
+const ORIGIN_TOOL_WITH_SECRET = {
+  id: 't-origin',
+  name: '部署',
+  description: '',
+  type: 'command',
+  command: {
+    params: [{ name: 'token', type: 'secret', required: true, mode: 'fixed', value: 'sk-origin' }],
+    start: { steps: [{ name: 's', type: 'inline', command: 'deploy', display: 'foreground' }] },
+    stop: { steps: [] },
+    healthChecks: [],
+  },
+};
+
+function forkToolFence(unit: string, params: unknown[] | undefined): string {
+  const snapshot = {
+    v: 1,
+    kind: 'tool',
+    tool: {
+      sourceId: 't-origin',
+      name: '部署',
+      description: '',
+      aliases: [],
+      type: 'command',
+      command: {
+        start: { steps: [{ name: 's', type: 'inline', command: 'deploy', display: 'foreground' }] },
+        stop: { steps: [] },
+        healthChecks: [],
+        ...(params ? { params } : {}),
+      },
+    },
+  };
+  return [
+    '```wb-tool',
+    'id=t-origin',
+    'name=部署',
+    'mode=fork',
+    `unit=${unit}`,
+    'origin=t-origin',
+    'originName=部署',
+    'executable=true',
+    '---',
+    JSON.stringify(snapshot, null, 2),
+    '```',
+  ].join('\n');
+}
+
+// fork 工具：不请求实体执行；secret 从来源工具回源为 fixed（不弹窗、原文不含密钥）
+{
+  const body = forkToolFence('u-fork', [
+    { name: 'token', type: 'secret', required: true, mode: 'user', secretRef: true },
+  ]);
+  let capturedTool: unknown;
+  const harness = createHarness({
+    body,
+    toolsGet: (id: string) => {
+      if (id === 't-origin') return ORIGIN_TOOL_WITH_SECRET;
+      throw new NotFoundError('sys:toolNotFound');
+    },
+    executorExecute: async (tool) => {
+      capturedTool = tool;
+      return { ok: true, message: 'sys:launched' };
+    },
+  });
+  // 密钥不在快照文本里
+  assert.ok(!body.includes('sk-origin'));
+  await startAndWait(harness);
+  assert.equal(harness.executorCalls.length, 1);
+  assert.equal(harness.executorCalls[0].toolId, 'fork:u-fork');
+  const params = (capturedTool as { command: { params: Array<Record<string, unknown>> } }).command.params;
+  assert.equal(params[0].mode, 'fixed');
+  assert.equal(params[0].value, 'sk-origin');
+  assert.equal(harness.unitRows[0].status, 'done');
+  // 回源成功：不计入待收集参数
+  assert.deepEqual(harness.service.requiredParams('note1'), []);
+}
+
+// fork 工具：来源工具缺失 → 降级为执行前收集（跳过并提示，禁止静默空值）
+{
+  const body = forkToolFence('u-fork', [
+    { name: 'token', type: 'secret', required: true, mode: 'user', secretRef: true },
+  ]);
+  const missingHarness = createHarness({
+    body,
+    toolsGet: () => {
+      throw new NotFoundError('sys:toolNotFound');
+    },
+  });
+  await startAndWait(missingHarness);
+  assert.equal(missingHarness.executorCalls.length, 0);
+  assert.equal(missingHarness.unitRows[0].status, 'skipped');
+  assert.equal(missingHarness.unitRows[0].error, 'sys:noteExecParamsRequired');
+  assert.ok(missingHarness.unitRows[0].output.includes('sys:noteExecParamsRequired'));
+  // 降级时计入待收集参数
+  const required = missingHarness.service.requiredParams('note1');
+  assert.equal(required.length, 1);
+  assert.equal(required[0].key, 'token');
+  assert.equal(required[0].param.secretRef, true);
+}
+
+// fork 工具：来源工具缺失 + 用户在执行前填了密钥 → 可正常执行（user 参数）
+{
+  const body = forkToolFence('u-fork', [
+    { name: 'token', type: 'secret', required: true, mode: 'user', secretRef: true },
+  ]);
+  let capturedTool: unknown;
+  const harness = createHarness({
+    body,
+    toolsGet: () => {
+      throw new NotFoundError('sys:toolNotFound');
+    },
+    executorExecute: async (tool) => {
+      capturedTool = tool;
+      return { ok: true, message: 'sys:launched' };
+    },
+  });
+  await startAndWait(harness, { args: { perUnit: { 'u-fork': { token: 'user-token' } } } });
+  assert.equal(harness.executorCalls.length, 1);
+  assert.equal(harness.executorCalls[0].args?.token, 'user-token');
+  const params = (capturedTool as { command: { params: Array<Record<string, unknown>> } }).command.params;
+  assert.equal(params[0].mode, 'user');
+  assert.equal(harness.unitRows[0].status, 'done');
+}
+
+// fork 工具：即使快照被手改夹带 fixed secret，也会在读取时脱敏并回源
+{
+  const body = forkToolFence('u-fork', [
+    { name: 'token', type: 'secret', required: true, mode: 'fixed', value: 'leaked-in-body' },
+  ]);
+  let capturedTool: unknown;
+  const harness = createHarness({
+    body,
+    toolsGet: (id: string) => {
+      if (id === 't-origin') return ORIGIN_TOOL_WITH_SECRET;
+      throw new NotFoundError('sys:toolNotFound');
+    },
+    executorExecute: async (tool) => {
+      capturedTool = tool;
+      return { ok: true, message: 'sys:launched' };
+    },
+  });
+  await startAndWait(harness);
+  assert.equal(harness.executorCalls.length, 1);
+  const params = (capturedTool as { command: { params: Array<Record<string, unknown>> } }).command.params;
+  // 正文里夹带的值不生效：回源为来源工具的固定值
+  assert.equal(params[0].mode, 'fixed');
+  assert.equal(params[0].value, 'sk-origin');
+}
+
+const ORIGIN_PIPELINE_WITH_SECRET = {
+  id: 'p-origin',
+  name: '发布',
+  description: '',
+  steps: [
+    {
+      id: 's1',
+      name: 'step',
+      kind: 'script',
+      mode: 'serial',
+      scripts: [
+        {
+          id: 'sc1',
+          source: 'inline',
+          label: '脚本',
+          step: { name: 's', type: 'inline', command: 'echo', shell: 'bash', timeout: 0, display: 'foreground', onFail: 'abort' },
+          params: [{ name: 'token', type: 'secret', required: true, mode: 'fixed', value: 'sk-pipe-origin' }],
+        },
+      ],
+    },
+  ],
+};
+
+function forkPipelineFence(unit: string): string {
+  const snapshot = {
+    v: 1,
+    kind: 'pipeline',
+    pipeline: {
+      sourceId: 'p-origin',
+      name: '发布',
+      description: '',
+      steps: [
+        {
+          id: 's1',
+          name: 'step',
+          kind: 'script',
+          mode: 'serial',
+          scripts: [
+            {
+              id: 'sc1',
+              source: 'inline',
+              label: '脚本',
+              step: { name: 's', type: 'inline', command: 'echo', shell: 'bash', timeout: 0, display: 'foreground', onFail: 'abort' },
+              params: [{ name: 'token', type: 'secret', required: true, mode: 'user', secretRef: true }],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  return [
+    '```wb-pipeline',
+    'id=p-origin',
+    'name=发布',
+    'mode=fork',
+    `unit=${unit}`,
+    'origin=p-origin',
+    'originName=发布',
+    'executable=true',
+    '---',
+    JSON.stringify(snapshot, null, 2),
+    '```',
+  ].join('\n');
+}
+
+// fork 流水线：startWithDef 内存执行，记录 runKey 不污染实体历史；内联 secret 参数回源
+{
+  const body = forkPipelineFence('u-pipe');
+  const harness = createHarness({
+    body,
+    pipelinesGet: (id: string) => {
+      if (id === 'p-origin') return ORIGIN_PIPELINE_WITH_SECRET;
+      throw new NotFoundError('sys:pipelineNotFound');
+    },
+  });
+  assert.ok(!body.includes('sk-pipe-origin'));
+  await startAndWait(harness);
+  assert.equal(harness.pipelineStarts.length, 0);
+  assert.equal(harness.pipelineDefStarts.length, 1);
+  const call = harness.pipelineDefStarts[0];
+  assert.equal(call.runKey, 'fork:note1:u-pipe');
+  const def = call.def as {
+    id: string;
+    steps: Array<{ scripts: Array<{ params: Array<Record<string, unknown>> }> }>;
+  };
+  assert.equal(def.id, 'fork:u-pipe');
+  assert.equal(def.steps[0].scripts[0].params[0].mode, 'fixed');
+  assert.equal(def.steps[0].scripts[0].params[0].value, 'sk-pipe-origin');
+  assert.equal(harness.unitRows[0].status, 'done');
+}
+
+// fork 流水线：来源缺失 → secret 降级为执行前收集（skip 提示，不启动运行）
+{
+  const body = forkPipelineFence('u-pipe');
+  const harness = createHarness({
+    body,
+    pipelinesGet: () => {
+      throw new NotFoundError('sys:pipelineNotFound');
+    },
+    requiredParamsOfDef: (def) => {
+      const d = def as {
+        steps: Array<{ scripts: Array<{ id: string; params?: Array<Record<string, unknown>> }> }>;
+      };
+      const list = [];
+      for (const step of d.steps) {
+        for (const script of step.scripts) {
+          for (const p of script.params ?? []) {
+            if (p.mode === 'user') list.push({ key: `${script.id}.${p.name}`, scriptId: script.id, param: p });
+          }
+        }
+      }
+      return list;
+    },
+  });
+  await startAndWait(harness);
+  assert.equal(harness.pipelineDefStarts.length, 0);
+  assert.equal(harness.unitRows[0].status, 'skipped');
+  assert.equal(harness.unitRows[0].error, 'sys:noteExecParamsRequired');
+  const required = harness.service.requiredParams('note1');
+  assert.equal(required.length, 1);
+  assert.equal(required[0].key, 'sc1.token');
+}
+
+
+// fork 工具（无 secret 参数）：来源工具已删仍可执行（自包含成立）
+{
+  const body = forkToolFence('u-fork', [
+    { name: 'env', type: 'string', required: false, mode: 'user', default: 'dev' },
+  ]);
+  const harness = createHarness({
+    body,
+    toolsGet: () => {
+      throw new NotFoundError('sys:toolNotFound');
+    },
+  });
+  await startAndWait(harness);
+  assert.equal(harness.executorCalls.length, 1);
+  assert.equal(harness.executorCalls[0].toolId, 'fork:u-fork');
+  assert.equal(harness.unitRows[0].status, 'done');
+}
+
+function forkPipelineFenceNoSecret(unit: string): string {
+  const snapshot = {
+    v: 1,
+    kind: 'pipeline',
+    pipeline: {
+      sourceId: 'p-origin',
+      name: '发布',
+      description: '',
+      steps: [
+        {
+          id: 's1',
+          name: 'step',
+          kind: 'script',
+          mode: 'serial',
+          scripts: [
+            {
+              id: 'sc1',
+              source: 'inline',
+              label: '脚本',
+              step: { name: 's', type: 'inline', command: 'echo ok', shell: 'bash', timeout: 0, display: 'foreground', onFail: 'abort' },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  return [
+    '```wb-pipeline',
+    'id=p-origin',
+    'name=发布',
+    'mode=fork',
+    `unit=${unit}`,
+    'origin=p-origin',
+    'originName=发布',
+    'executable=true',
+    '---',
+    JSON.stringify(snapshot, null, 2),
+    '```',
+  ].join('\n');
+}
+
+// fork 流水线（无 secret 参数）：来源流水线已删仍可执行（startWithDef + runKey）
+{
+  const body = forkPipelineFenceNoSecret('u-pipe-free');
+  const harness = createHarness({
+    body,
+    pipelinesGet: () => {
+      throw new NotFoundError('sys:pipelineNotFound');
+    },
+  });
+  await startAndWait(harness);
+  assert.equal(harness.pipelineStarts.length, 0);
+  assert.equal(harness.pipelineDefStarts.length, 1);
+  assert.equal(harness.pipelineDefStarts[0].runKey, 'fork:note1:u-pipe-free');
+  assert.equal(harness.unitRows[0].status, 'done');
 }
 
 console.log('note.exec.service.test: OK');

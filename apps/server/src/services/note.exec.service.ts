@@ -3,6 +3,9 @@ import { v4 as uuid } from 'uuid';
 import {
   currentExecPlatform,
   parseNoteExecUnits,
+  pipelineFromSnapshot,
+  secretSafeParams,
+  toolFromSnapshot,
   type ExecLanguage,
   type NoteExecArgs,
   type NoteExecConfig,
@@ -14,9 +17,13 @@ import {
   type NoteExecStartInput,
   type NoteExecUnit,
   type NoteExecUnitState,
+  type PipelineDef,
   type PipelineRunProgress,
+  type PipelineSnapshot,
   type Step,
   type Tool,
+  type ToolParam,
+  type ToolSnapshot,
 } from '@workbench/shared';
 import type { Store } from '../store/store.js';
 import { AppError, NotFoundError, ValidationError } from '../errors.js';
@@ -43,6 +50,9 @@ export interface NoteExecRuntimeConfig {
   outputLimitBytes: number;
   defaultOnFail: 'abort' | 'continue';
   logRetentionDays: number;
+  /** 派生（fork）本地副本规模闸（只提示不拦截） */
+  forkSizeLimitBytes: number;
+  forkSizeLimitSteps: number;
 }
 
 export interface NoteExecDeps {
@@ -290,21 +300,74 @@ export class NoteExecService extends EventEmitter {
 
     for (const unit of units) {
       const entityId = unit.entityId;
-      if (!entityId) continue;
 
       if (unit.kind === 'tool') {
         let tool;
-        try {
-          tool = this.deps.tools.get(entityId);
-        } catch {
-          continue;
+        if (unit.local?.kind === 'tool' && unit.local.tool) {
+          // 派生快照：参数从快照计算（读取时再脱敏一次，与执行路径同口径）
+          const snap = unit.local.tool;
+          const safe = snap.command?.params
+            ? { ...snap, command: { ...snap.command, params: secretSafeParams(snap.command.params) } }
+            : snap;
+          tool = toolFromSnapshot(safe, { id: this.forkEntityId(unit) });
+        } else {
+          if (!entityId) continue;
+          try {
+            tool = this.deps.tools.get(entityId);
+          } catch {
+            continue;
+          }
         }
         const unitLabel = unit.label ?? unit.entityName ?? tool.name;
         for (const param of tool.command?.params ?? []) {
           if (param.mode !== 'user') continue;
-          result.push({ key: param.name, unitId: unit.id, kind: 'tool', entityId, unitLabel, param });
+          // 派生 secret 参数：回源成功时不计入（执行前不弹窗）；取不到才降级收集
+          if (param.secretRef && this.secretValueOf(unit, 'tool', param.name) !== undefined) continue;
+          result.push({
+            key: param.name,
+            unitId: unit.id,
+            kind: 'tool',
+            entityId: unit.origin ?? entityId ?? '',
+            unitLabel,
+            param,
+          });
         }
       } else if (unit.kind === 'pipeline') {
+        if (unit.local?.kind === 'pipeline' && unit.local.pipeline) {
+          const snap = unit.local.pipeline;
+          const safe = {
+            ...snap,
+            steps: (snap.steps ?? []).map((step) => ({
+              ...step,
+              scripts: (step.scripts ?? []).map((script) =>
+                script.params?.length
+                  ? { ...script, params: secretSafeParams(script.params) }
+                  : script,
+              ),
+            })),
+          };
+          const def = pipelineFromSnapshot(safe, { id: this.forkEntityId(unit) });
+          const unitLabel = unit.label ?? unit.entityName ?? def.name;
+          const originEntityId = unit.origin ?? entityId ?? '';
+          for (const rp of this.deps.pipelines.requiredParamsOfDef(def)) {
+            if (
+              rp.param.secretRef &&
+              this.secretValueOf(unit, 'pipeline', rp.param.name, rp.scriptId) !== undefined
+            ) {
+              continue;
+            }
+            result.push({
+              key: rp.key,
+              unitId: unit.id,
+              kind: 'pipeline',
+              entityId: originEntityId,
+              unitLabel,
+              param: rp.param,
+            });
+          }
+          continue;
+        }
+        if (!entityId) continue;
         let required;
         try {
           required = this.deps.pipelines.requiredParams(entityId);
@@ -326,6 +389,14 @@ export class NoteExecService extends EventEmitter {
     }
 
     return result;
+  }
+
+  /** 派生（fork）规模闸阈值（前端保存前提示用；只提示不拦截） */
+  forkLimits(): { bytes: number; steps: number } {
+    return {
+      bytes: this.deps.config.forkSizeLimitBytes,
+      steps: this.deps.config.forkSizeLimitSteps,
+    };
   }
 
   /** 当前平台可执行的单元清单（整篇执行前供用户勾选） */
@@ -528,6 +599,9 @@ export class NoteExecService extends EventEmitter {
     unit: NoteExecUnit,
     state: NoteExecUnitState,
   ): Promise<UnitOutcome> {
+    if (unit.local?.kind === 'tool' && unit.local.tool) {
+      return this.runLocalToolUnit(session, unit, state, unit.local.tool);
+    }
     const toolId = unit.entityId;
     if (!toolId) return { ok: false, skipped: true, error: 'sys:noteExecInvalid' };
 
@@ -541,18 +615,106 @@ export class NoteExecService extends EventEmitter {
 
     // 必填用户参数缺失：跳过并提示，而不是让执行器抛校验错误
     const unitArgs = this.argsForUnit(session, unit);
-    const missing = (tool.command?.params ?? []).some(
-      (p) =>
-        p.mode === 'user' &&
-        p.required &&
-        p.type !== 'boolean' &&
-        !String(unitArgs[p.name] ?? '').trim(),
-    );
-    if (missing) {
+    if (this.missingRequirement(tool.command?.params, unitArgs)) {
       this.appendOutput(session, state, 'sys:noteExecParamsRequired\n');
       return { ok: false, skipped: true, error: 'sys:noteExecParamsRequired' };
     }
+    return this.executeToolAndWait(session, unit, state, tool, unitArgs);
+  }
 
+  /** 参数缺必填值判定：普通必填同上；secretRef（降级为执行前收集）缺值一律算缺失，禁止静默空值 */
+  private missingRequirement(params: ToolParam[] | undefined, args: Record<string, string>): boolean {
+    return (params ?? []).some((p) => {
+      if (p.mode !== 'user') return false;
+      const filled = Boolean(String(args[p.name] ?? '').trim());
+      if (p.secretRef) return !filled;
+      return p.required && p.type !== 'boolean' && !filled;
+    });
+  }
+
+  /** fork 实体内存 id（运行记录/日志用；不落库） */
+  private forkEntityId(unit: NoteExecUnit): string {
+    return `fork:${unit.unitKey ?? unit.id}`;
+  }
+
+  /**
+   * 派生（fork）工具单元：快照 → 内存 Tool（不请求实体）。
+   * 读取时再做一次 secret 脱敏（幂等），随后 secret 参数按来源工具回填；取不到保持 user 降级收集。
+   */
+  private async runLocalToolUnit(
+    session: InternalSession,
+    unit: NoteExecUnit,
+    state: NoteExecUnitState,
+    snapshot: ToolSnapshot,
+  ): Promise<UnitOutcome> {
+    const safe: ToolSnapshot = snapshot.command?.params
+      ? { ...snapshot, command: { ...snapshot.command, params: secretSafeParams(snapshot.command.params) } }
+      : snapshot;
+    const tool = this.resolveToolSecretRefs(toolFromSnapshot(safe, { id: this.forkEntityId(unit) }), unit);
+    if (tool.type !== 'command' || !tool.command) {
+      return { ok: false, error: 'sys:noteExecInvalid' };
+    }
+    const unitArgs = this.argsForUnit(session, unit);
+    if (this.missingRequirement(tool.command.params, unitArgs)) {
+      this.appendOutput(session, state, 'sys:noteExecParamsRequired\n');
+      return { ok: false, skipped: true, error: 'sys:noteExecParamsRequired' };
+    }
+    return this.executeToolAndWait(session, unit, state, tool, unitArgs);
+  }
+
+  /** secret 回源（工具）：secretRef 参数从来源工具读取 fixed 值并回填为 fixed；只在内存，不写回正文 */
+  private resolveToolSecretRefs(tool: Tool, unit: NoteExecUnit): Tool {
+    const params = tool.command?.params;
+    if (!params?.some((p) => p.secretRef)) return tool;
+    const nextParams = params.map((param) => {
+      if (!param.secretRef) return param;
+      const value = this.secretValueOf(unit, 'tool', param.name);
+      if (value === undefined) return param;
+      const { secretRef: _secretRef, ...rest } = param;
+      return { ...rest, mode: 'fixed' as const, value };
+    });
+    return { ...tool, command: { ...tool.command!, params: nextParams } };
+  }
+
+  /**
+   * 读取来源实体里某个 secret 参数的固定值（回源用）；取不到返回 undefined（触发降级）。
+   * 参数名匹配：工具按参数名；流水线按 scriptId（快照保留 script.id）+ 参数名。
+   */
+  private secretValueOf(
+    unit: NoteExecUnit,
+    kind: 'tool' | 'pipeline',
+    paramName: string,
+    scriptId?: string,
+  ): string | undefined {
+    const originId = unit.origin || unit.entityId;
+    if (!originId) return undefined;
+    if (kind === 'tool') {
+      try {
+        const param = this.deps.tools.get(originId).command?.params?.find((p) => p.name === paramName);
+        return param?.mode === 'fixed' && param.value ? param.value : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    try {
+      const pipeline = this.deps.pipelines.get(originId);
+      const script = (pipeline.steps ?? [])
+        .flatMap((step) => step.scripts ?? [])
+        .find((s) => s.id === scriptId);
+      const param = script?.params?.find((p) => p.name === paramName);
+      return param?.mode === 'fixed' && param.value ? param.value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async executeToolAndWait(
+    session: InternalSession,
+    unit: NoteExecUnit,
+    state: NoteExecUnitState,
+    tool: Tool,
+    unitArgs: Record<string, string>,
+  ): Promise<UnitOutcome> {
     const result = await this.deps.executor.execute(tool, { args: unitArgs });
     if (!result.ok) {
       this.appendOutput(session, state, result.message);
@@ -615,8 +777,8 @@ export class NoteExecService extends EventEmitter {
     if (unified) {
       if (unit.kind === 'tool') {
         Object.assign(merged, unified);
-      } else if (unit.kind === 'pipeline' && unit.entityId) {
-        for (const scriptId of this.pipelineScriptIds(unit.entityId)) {
+      } else if (unit.kind === 'pipeline') {
+        for (const scriptId of this.pipelineScriptIdsOf(unit)) {
           for (const [name, value] of Object.entries(unified)) {
             merged[`${scriptId}.${name}`] = value;
           }
@@ -628,7 +790,16 @@ export class NoteExecService extends EventEmitter {
     return merged;
   }
 
-  /** 流水线全部脚本 id（统一参数按参数名展开时需要） */
+  /** 流水线全部脚本 id（统一参数按参数名展开时需要）；fork 单元从快照取 */
+  private pipelineScriptIdsOf(unit: NoteExecUnit): string[] {
+    if (unit.local?.kind === 'pipeline' && unit.local.pipeline) {
+      return (unit.local.pipeline.steps ?? []).flatMap((step) =>
+        (step.scripts ?? []).map((script) => script.id),
+      );
+    }
+    return unit.entityId ? this.pipelineScriptIds(unit.entityId) : [];
+  }
+
   private pipelineScriptIds(pipelineId: string): string[] {
     try {
       return this.deps.pipelines.get(pipelineId).steps.flatMap((step) => step.scripts.map((s) => s.id));
@@ -642,6 +813,9 @@ export class NoteExecService extends EventEmitter {
     unit: NoteExecUnit,
     state: NoteExecUnitState,
   ): Promise<UnitOutcome> {
+    if (unit.local?.kind === 'pipeline' && unit.local.pipeline) {
+      return this.runLocalPipelineUnit(session, unit, state, unit.local.pipeline);
+    }
     const pipelineId = unit.entityId;
     if (!pipelineId) return { ok: false, skipped: true, error: 'sys:noteExecInvalid' };
 
@@ -668,9 +842,82 @@ export class NoteExecService extends EventEmitter {
       throw err;
     }
     session.currentPipelineRunId = runId;
+    const outcome = await this.awaitPipelineRun(session, state, runId);
+    session.currentPipelineRunId = undefined;
+    return outcome;
+  }
 
+  /**
+   * 派生（fork）流水线单元：快照 → 内存 PipelineDef，不请求实体。
+   * 读取时再对 secret 参数脱敏一次；内联脚本的 secret 参数从来源流水线同 script.id 回填为 fixed，
+   * 取不到保持 user（降级为执行前收集）。运行记录 pipeline_id 用 `fork:<noteId>:<unitKey>`，不污染实体历史。
+   */
+  private async runLocalPipelineUnit(
+    session: InternalSession,
+    unit: NoteExecUnit,
+    state: NoteExecUnitState,
+    snapshot: PipelineSnapshot,
+  ): Promise<UnitOutcome> {
+    const def = this.resolvePipelineSecretRefs(
+      pipelineFromSnapshot(snapshot, { id: this.forkEntityId(unit) }),
+      unit,
+    );
+    if (!def.steps || def.steps.length === 0) {
+      return { ok: false, error: 'sys:pipelineNoSteps' };
+    }
+    const unitArgs = this.argsForUnit(session, unit);
+    const missing = this.deps.pipelines.requiredParamsOfDef(def).some((rp) => {
+      const filled = Boolean(String(unitArgs[rp.key] ?? '').trim());
+      if (rp.param.secretRef) return !filled;
+      return rp.param.required && rp.param.type !== 'boolean' && !filled;
+    });
+    if (missing) {
+      this.appendOutput(session, state, 'sys:noteExecParamsRequired\n');
+      return { ok: false, skipped: true, error: 'sys:noteExecParamsRequired' };
+    }
+    let runId: string;
+    try {
+      const started = await this.deps.pipelineRuns.startWithDef(def, unitArgs, {
+        runKey: `fork:${session.noteId}:${unit.unitKey ?? unit.id}`,
+      });
+      runId = started.runId;
+    } catch (err) {
+      if (err instanceof NotFoundError) return { ok: false, skipped: true, error: 'sys:noteExecEntityMissing' };
+      throw err;
+    }
+    session.currentPipelineRunId = runId;
+    const outcome = await this.awaitPipelineRun(session, state, runId);
+    session.currentPipelineRunId = undefined;
+    return outcome;
+  }
+
+  /** secret 回源（流水线）：按 script.id + 参数名回填 fixed（仅内存，不写回正文）；读取前再脱敏一次 */
+  private resolvePipelineSecretRefs(def: PipelineDef, unit: NoteExecUnit): PipelineDef {
+    const steps = (def.steps ?? []).map((step) => ({
+      ...step,
+      scripts: (step.scripts ?? []).map((script) => {
+        if (!script.params?.length) return script;
+        const params = secretSafeParams(script.params)!.map((param) => {
+          if (!param.secretRef) return param;
+          const value = this.secretValueOf(unit, 'pipeline', param.name, script.id);
+          if (value === undefined) return param;
+          const { secretRef: _secretRef, ...rest } = param;
+          return { ...rest, mode: 'fixed' as const, value };
+        });
+        return { ...script, params };
+      }),
+    }));
+    return { ...def, steps };
+  }
+
+  /** 等待流水线运行结束（引用态与 fork 共用）；progress 事件按 runId 过滤，超时取消 */
+  private async awaitPipelineRun(
+    session: InternalSession,
+    state: NoteExecUnitState,
+    runId: string,
+  ): Promise<UnitOutcome> {
     const timeoutMs = this.timeoutFor(session.config, this.deps.config.shellTimeoutMs);
-    const outcome = await new Promise<UnitOutcome>((resolve) => {
+    return new Promise<UnitOutcome>((resolve) => {
       let settled = false;
       const finish = (value: UnitOutcome) => {
         if (settled) return;
@@ -696,9 +943,6 @@ export class NoteExecService extends EventEmitter {
       };
       this.deps.pipelineRuns.on('progress', onProgress);
     });
-
-    session.currentPipelineRunId = undefined;
-    return outcome;
   }
 
   // ---------- 输出与事件 ----------

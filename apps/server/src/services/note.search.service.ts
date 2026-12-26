@@ -1,4 +1,5 @@
 import type { NoteColorKey, NoteSearchHit, NoteSummary } from '@workbench/shared';
+import { stripForkFences } from '@workbench/shared';
 import type { NoteMeta } from '../store/store.js';
 
 /** 检索文档：元数据 + 正文（由调用方读文件后传入） */
@@ -89,12 +90,14 @@ export function searchNotes(
       matchedFields.push('description');
       score = Math.max(score, 70);
     }
-    const bodyLower = doc.body.toLowerCase();
+    // 派生（fork）快照内容不参与检索匹配与片段（避免命令 / 路径污染结果）
+    const searchBody = stripForkFences(doc.body);
+    const bodyLower = searchBody.toLowerCase();
     let snippet: NoteSearchHit['snippet'];
     if (bodyLower.includes(keyword)) {
       matchedFields.push('body');
       score = Math.max(score, 50);
-      snippet = buildSnippet(doc.body, bodyLower, keyword);
+      snippet = buildSnippet(searchBody, bodyLower, keyword);
     }
     if (matchedFields.length === 0) continue;
 

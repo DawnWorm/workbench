@@ -65,6 +65,9 @@ export interface AppConfig {
     outputLimitBytes: number;
     defaultOnFail: 'abort' | 'continue';
     logRetentionDays: number;
+    /** 派生（fork）本地副本规模闸：超过则保存前提示（不拦截） */
+    forkSizeLimitBytes: number;
+    forkSizeLimitSteps: number;
   };
 }
 
@@ -203,6 +206,21 @@ export function loadConfig(): AppConfig {
       1,
       365,
       'NOTE_EXEC_LOG_RETENTION_DAYS',
+    ),
+    // 派生本地副本规模闸（默认 8 KB / 20 步；超限只提示不拦截）
+    forkSizeLimitBytes: parseIntInRange(
+      process.env.NOTE_EXEC_FORK_SIZE_LIMIT_BYTES,
+      8192,
+      512,
+      1048576,
+      'NOTE_EXEC_FORK_SIZE_LIMIT_BYTES',
+    ),
+    forkSizeLimitSteps: parseIntInRange(
+      process.env.NOTE_EXEC_FORK_SIZE_LIMIT_STEPS,
+      20,
+      1,
+      500,
+      'NOTE_EXEC_FORK_SIZE_LIMIT_STEPS',
     ),
   };
 

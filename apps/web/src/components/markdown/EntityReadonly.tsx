@@ -72,6 +72,7 @@ export function EntityReadonly({ entity }: { entity: EmbedEntity }) {
                     <span className="embed-step-index">{i + 1}</span>
                     <span className="embed-step-name">{step.name || '—'}</span>
                   </div>
+                  {step.cwd && <StepCwd value={step.cwd} />}
                   {step.command && <CodeBlock text={step.command} />}
                 </li>
               ))}
@@ -150,6 +151,7 @@ function InlineScript({ script }: { script: PipelineScript }) {
       </button>
       {open && (
         <div className="embed-script-body">
+          {script.step?.cwd && <StepCwd value={script.step.cwd} />}
           {command ? (
             <CodeBlock text={command} />
           ) : (
@@ -157,6 +159,17 @@ function InlineScript({ script }: { script: PipelineScript }) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** 只读展示步骤的工作目录（未设置时不渲染） */
+function StepCwd({ value }: { value: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="embed-step-cwd">
+      <span className="embed-step-cwd-label">{t('embed.cwd')}</span>
+      <code>{value}</code>
     </div>
   );
 }

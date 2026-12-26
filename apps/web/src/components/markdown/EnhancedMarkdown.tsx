@@ -20,6 +20,8 @@ export interface EnhancedMarkdownProps {
   editableEmbeds?: boolean;
   /** 保存嵌入卡片的本地内容；content 为 undefined 表示恢复实体原内容 */
   onUpdateEmbed?: (language: string, raw: string, content: string | undefined) => void;
+  /** 写回完整嵌入描述（fork 保存 / 还原为引用） */
+  onUpdateEmbedSpec?: (language: string, raw: string, next: import('./embedParser').EmbedSpec) => void;
 }
 
 /**
@@ -33,6 +35,7 @@ export function EnhancedMarkdown({
   resolveUrl,
   editableEmbeds = false,
   onUpdateEmbed,
+  onUpdateEmbedSpec,
 }: EnhancedMarkdownProps) {
   if (!text.trim()) return null;
 
@@ -50,8 +53,9 @@ export function EnhancedMarkdown({
           <EmbeddedEntityCard
             spec={spec}
             allowExecute={allowExecute}
-            editable={editableEmbeds && Boolean(onUpdateEmbed)}
+            editable={editableEmbeds && Boolean(onUpdateEmbed || onUpdateEmbedSpec)}
             onSaveContent={onUpdateEmbed ? (content) => onUpdateEmbed(match[1], raw, content) : undefined}
+            onSaveSpec={onUpdateEmbedSpec ? (next) => onUpdateEmbedSpec(match[1], raw, next) : undefined}
           />
         );
       }

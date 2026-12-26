@@ -106,6 +106,15 @@ export function ExecUnitBlock({ unit, state, noteId, canRun, onRun, onCancel }: 
                 name: unit.entityName,
                 executable: false,
                 collapsed: false,
+                ...(unit.local
+                  ? {
+                      mode: 'fork' as const,
+                      unit: unit.unitKey ?? unit.id,
+                      origin: unit.origin,
+                      originName: unit.originName,
+                      snapshot: unit.local,
+                    }
+                  : {}),
               }}
               allowExecute={false}
             />

@@ -10,7 +10,7 @@ import type { PlatformAdapter } from '../platform/adapter.js';
 import { PipelineRunner } from './pipeline.runner.js';
 import { which } from '../services/runtime.detector.js';
 import { preflightSteps } from '../services/shell.preflight.js';
-import { resolveHomePath, applyHomeToPipeline } from '../services/home.variable.js';
+import { resolveHomePath, applyHomeToPipeline, substituteHome } from '../services/home.variable.js';
 
 const execFileP = promisify(execFile);
 const execP = promisify(exec);
@@ -192,6 +192,9 @@ export class ProcessManager extends EventEmitter {
       // 停止失败不阻断状态置为 stopped
     }
     this.setStatus(mod.id, 'stopped');
+    // 停止后仍保持空闲健康探测：服务也可能由笔记/工具/外部脚本再次拉起，
+    // 若这里永久停掉监测，外部启动后模块状态将一直停留在 stopped。
+    if (mod.healthChecks.length > 0) this.startMonitoring(mod, true);
     return this.statuses.get(mod.id)!;
   }
 
@@ -207,11 +210,12 @@ export class ProcessManager extends EventEmitter {
     let failStreak = 0;
     let everHealthy = false;
     let busy = false;
+    const home = resolveHomePath(this.settings?.get());
     const tick = async () => {
       if (busy) return;
       busy = true;
       try {
-        const checks = await this.runChecks(mod.healthChecks);
+        const checks = await this.runChecks(mod.healthChecks, home, mod.name);
         const prev = this.statuses.get(mod.id);
         const allHealthy = checks.length > 0 && checks.every((c) => c.healthy);
         if (allHealthy) {
@@ -269,23 +273,26 @@ export class ProcessManager extends EventEmitter {
     }
   }
 
-  private async runChecks(checks: HealthCheck[]): Promise<CheckResult[]> {
+  private async runChecks(checks: HealthCheck[], home?: string, moduleName?: string): Promise<CheckResult[]> {
     return Promise.all(
       checks.map(async (c) => {
-        const healthy = await this.checkOne(c);
+        const healthy = await this.checkOne(c, home, moduleName);
         return { target: c.target, healthy, lastChecked: Date.now() };
       }),
     );
   }
 
-  private async checkOne(c: HealthCheck): Promise<boolean> {
+  private async checkOne(c: HealthCheck, home?: string, moduleName?: string): Promise<boolean> {
     try {
+      // 健康检查与启动/停止脚本一样支持 ${WB_HOME} / {{WB_HOME}}，便于新模块复用变量化路径
+      const raw = c.target.trim();
+      const target = home ? substituteHome(raw, home) : raw;
       if (c.type === 'url') {
-        const res = await fetch(c.target, { signal: AbortSignal.timeout(c.timeout * 1000) });
+        const res = await fetch(target, { signal: AbortSignal.timeout(c.timeout * 1000) });
         return res.ok;
       }
       if (c.type === 'port') {
-        const [host, portStr] = c.target.split(':');
+        const [host, portStr] = target.split(':');
         const port = Number(portStr);
         // 用纯 Node TCP 连接探测，跨平台且不依赖 nc
         return await new Promise<boolean>((resolve) => {
@@ -304,12 +311,15 @@ export class ProcessManager extends EventEmitter {
       // script：支持本地脚本文件与内联命令，退出码 0 = 健康
       // 按扩展名选解释器，与启动/停止流水线的 script-file 行为一致：
       //   .ps1 → powershell -File；.sh → bash；其余（.bat/.cmd/.exe/内联命令）→ shell
-      const target = c.target.trim();
       const lower = target.toLowerCase();
+      const env = home
+        ? { ...process.env, WB_HOME: home, ...(moduleName ? { WB_MODULE_NAME: moduleName } : {}) }
+        : process.env;
       if (lower.endsWith('.ps1')) {
         const ps = which('pwsh') ?? 'powershell';
         await execFileP(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', target], {
           timeout: c.timeout * 1000,
+          env,
         });
         return true;
       }
@@ -318,10 +328,10 @@ export class ProcessManager extends EventEmitter {
         // 必须显式解析 Git Bash；解析不到则视为不健康
         const bash = await findBash();
         if (!bash) return false;
-        await execFileP(bash, [target], { timeout: c.timeout * 1000 });
+        await execFileP(bash, [target], { timeout: c.timeout * 1000, env });
         return true;
       }
-      await execFileP(target, { timeout: c.timeout * 1000, shell: true });
+      await execFileP(target, { timeout: c.timeout * 1000, shell: true, env });
       return true;
     } catch {
       return false;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { EXEC_LANGUAGES, type ExecLanguage, type NoteExecUnit } from '@workbench/shared';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { IconClose, IconTrash } from '../Icons';
+import { IconClose, IconEdit, IconTrash } from '../Icons';
 import { ExecConditionTabs } from './ExecConditionTabs';
 import type { ExecConditionKey, ExecVariants } from './noteExecEditor';
 
@@ -13,6 +13,8 @@ export interface ExecUnitEditorProps {
   isNew?: boolean;
   onSave: (payload: { language?: ExecLanguage; variants: ExecVariants }) => void;
   onRemove?: () => void;
+  /** 实体单元：在笔记中调整（转为本地副本并打开结构化草稿编辑器） */
+  onAdjust?: () => void;
   onClose: () => void;
 }
 
@@ -26,7 +28,7 @@ function firstFilled(variants: ExecVariants): ExecConditionKey {
  * 执行块结构化编辑：平台标签页 + 各平台内容 + 语言选择；
  * 实体单元额外提示「实体已改名，正文可能过期」（不自动改写正文）。
  */
-export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onClose }: ExecUnitEditorProps) {
+export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onAdjust, onClose }: ExecUnitEditorProps) {
   const { t } = useI18n();
   const [drafts, setDrafts] = useState<ExecVariants>({ ...variants });
   const [active, setActive] = useState<ExecConditionKey>(() => firstFilled(variants));
@@ -35,10 +37,11 @@ export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onClos
   const [entityMissing, setEntityMissing] = useState(false);
 
   const isCode = unit.kind === 'code';
+  const forkLocked = Boolean(unit.local);
 
   // 实体单元：读取当前实体名，用于「可能过期」提示
   useEffect(() => {
-    if (isCode || !unit.entityId) return;
+    if (isCode || !unit.entityId || forkLocked) return;
     let alive = true;
     const path = unit.kind === 'tool' ? `/api/tools/${unit.entityId}` : `/api/pipelines/${unit.entityId}`;
     void api
@@ -52,7 +55,7 @@ export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onClos
     return () => {
       alive = false;
     };
-  }, [isCode, unit.entityId, unit.kind, unit.entityName]);
+  }, [isCode, unit.entityId, unit.kind, unit.entityName, forkLocked]);
 
   const stale = !isCode && Boolean(entityName && unit.entityName && entityName !== unit.entityName);
 
@@ -117,19 +120,30 @@ export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onClos
             onChange={setActive}
           />
 
-          <textarea
-            className="exec-editor-input"
-            value={value}
-            placeholder={isCode ? t('notes.exec.editorCodePlaceholder') : t('notes.exec.editorBodyPlaceholder')}
-            onChange={(e) => setDrafts({ ...drafts, [active]: e.target.value })}
-          />
-          <div className="field-hint">
-            {isCode ? t('notes.exec.editorCodeHint') : t('notes.exec.editorBodyHint')}
-          </div>
+          {forkLocked ? (
+            <div className="notice">{t('notes.exec.forkReadonly')}</div>
+          ) : (
+            <>
+              <textarea
+                className="exec-editor-input"
+                value={value}
+                placeholder={isCode ? t('notes.exec.editorCodePlaceholder') : t('notes.exec.editorBodyPlaceholder')}
+                onChange={(e) => setDrafts({ ...drafts, [active]: e.target.value })}
+              />
+              <div className="field-hint">
+                {isCode ? t('notes.exec.editorCodeHint') : t('notes.exec.editorBodyHint')}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="modal-footer">
-          {!isNew && onRemove && (
+          {!isCode && !forkLocked && onAdjust && (
+            <button className="btn secondary" type="button" onClick={onAdjust}>
+              <IconEdit size={15} /> {t('notes.exec.adjustAsFork')}
+            </button>
+          )}
+          {!isNew && onRemove && !forkLocked && (
             <button className="btn secondary danger" type="button" onClick={onRemove}>
               <IconTrash size={15} /> {t('notes.exec.removeUnit')}
             </button>
@@ -138,7 +152,7 @@ export function ExecUnitEditor({ unit, variants, isNew, onSave, onRemove, onClos
           <button className="btn secondary" type="button" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button className="btn primary" type="button" onClick={save} disabled={filledCount === 0}>
+          <button className="btn primary" type="button" onClick={save} disabled={filledCount === 0 || forkLocked}>
             {t('common.save')}
           </button>
         </div>

@@ -159,7 +159,7 @@ export function PipelineEditor({
 
         return (
           <div className="step-card" key={i}>
-            <div className="step-card-head">
+            <div className="step-card-head step-card-head-tool">
               <div className="step-head-left">
                 <span className="step-index">{t('pipeline.step', { index: i + 1 })}</span>
                 <div className="mode-switch" role="group" aria-label={t('pipeline.mode')}>
@@ -181,6 +181,7 @@ export function PipelineEditor({
               </button>
             </div>
 
+            {/* 基础行：名称 / 来源 / 运行时 */}
             <div className="step-grid">
               <label className="step-field step-field-name">
                 <span className="step-label">{t('pipeline.labelName')}</span>
@@ -204,6 +205,48 @@ export function PipelineEditor({
                 </select>
               </label>
 
+              {isLang ? (
+                <label className="step-field step-field-env">
+                  <span className="step-label">{t('pipeline.labelEnv')}</span>
+                  <RuntimeSelect
+                    kind={kind}
+                    value={interpreter}
+                    onChange={(p) =>
+                      onChange(
+                        {
+                          runtime: {
+                            kind,
+                            ...(isInline
+                              ? {}
+                              : {
+                                  entry,
+                                  ...(kind === 'java' ? { entryKind } : {}),
+                                }),
+                            ...(p ? { interpreter: p } : {}),
+                          },
+                        },
+                        i,
+                      )
+                    }
+                  />
+                </label>
+              ) : (
+                <label className="step-field step-field-env">
+                  <span className="step-label">Shell</span>
+                  <select
+                    value={s.shell}
+                    onChange={(e) => onChange({ shell: e.target.value as Step['shell'] }, i)}
+                  >
+                    {shellsForPlatform(['bash', 'zsh', 'sh', 'cmd', 'powershell']).map((sh) => (
+                      <option key={sh} value={sh}>{sh}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            {/* 内容行：代码 / 命令 / 脚本路径 */}
+            <div className="step-grid">
               {isLang && isInline && (
                 <div className="step-field step-field-grow">
                   <span className="step-label">{t('pipeline.labelCode')}</span>
@@ -246,7 +289,7 @@ export function PipelineEditor({
                     </label>
                   )}
 
-                  <label className="step-field step-field-grow">
+                  <label className={`step-field ${kind === 'java' ? 'step-field-program-8' : 'step-field-grow'}`}>
                     <span className="step-label">{t('pipeline.labelProgram')}</span>
                     {kind === 'java' && (entryKind === 'class' || entryKind === 'module') ? (
                       <input
@@ -266,82 +309,53 @@ export function PipelineEditor({
                 </>
               )}
 
-              {isLang && (
-                <label className="step-field step-field-env">
-                  <span className="step-label">{t('pipeline.labelEnv')}</span>
-                  <RuntimeSelect
-                    kind={kind}
-                    value={interpreter}
-                    onChange={(p) =>
-                      onChange(
-                        {
-                          runtime: {
-                            kind,
-                            ...(isInline
-                              ? {}
-                              : {
-                                  entry,
-                                  ...(kind === 'java' ? { entryKind } : {}),
-                                }),
-                            ...(p ? { interpreter: p } : {}),
-                          },
-                        },
-                        i,
-                      )
-                    }
+              {!isLang && s.type === 'script-file' && (
+                <label className="step-field step-field-grow">
+                  <span className="step-label">{t('pipeline.labelScript')}</span>
+                  <PathPickerInput
+                    value={s.command}
+                    onChange={(p) => onChange({ command: p }, i)}
+                    kinds={['file']}
+                    placeholder={t('pipeline.pickScript')}
                   />
                 </label>
               )}
 
-              {!isLang && (
-                <>
-                  {s.type === 'script-file' ? (
-                    <label className="step-field step-field-grow">
-                      <span className="step-label">{t('pipeline.labelScript')}</span>
-                      <PathPickerInput
-                        value={s.command}
-                        onChange={(p) => onChange({ command: p }, i)}
-                        kinds={['file']}
-                        placeholder={t('pipeline.pickScript')}
-                      />
-                    </label>
-                  ) : (
-                    <div className="step-field step-field-grow">
-                      <span className="step-label">{t('pipeline.labelCommand')}</span>
-                      <AutoGrowTextarea
-                        className="cmd-input"
-                        placeholder={t('pipeline.commandPlaceholder')}
-                        value={s.command}
-                        minRows={2}
-                        maxHeight={200}
-                        onChange={(e) => onChange({ command: e.target.value }, i)}
-                      />
-                    </div>
-                  )}
-
-                  <label className="step-field step-field-env">
-                    <span className="step-label">Shell</span>
-                    <select
-                      value={s.shell}
-                      onChange={(e) => onChange({ shell: e.target.value as Step['shell'] }, i)}
-                    >
-                      {shellsForPlatform(['bash', 'zsh', 'sh', 'cmd', 'powershell']).map((sh) => (
-                        <option key={sh} value={sh}>{sh}</option>
-                      ))}
-                    </select>
-                  </label>
-                </>
+              {!isLang && s.type !== 'script-file' && (
+                <div className="step-field step-field-grow">
+                  <span className="step-label">{t('pipeline.labelCommand')}</span>
+                  <AutoGrowTextarea
+                    className="cmd-input"
+                    placeholder={t('pipeline.commandPlaceholder')}
+                    value={s.command}
+                    minRows={2}
+                    maxHeight={200}
+                    onChange={(e) => onChange({ command: e.target.value }, i)}
+                  />
+                </div>
               )}
             </div>
 
-            {isLang && kind === 'java' && entryKind === 'source' && !isInline && (
-              <div className="step-hint">{t('pipeline.javaSourceHint')}</div>
-            )}
-            {isLang && isInline && kind === 'java' && (
-              <div className="step-hint">{t('pipeline.javaInlineHint')}</div>
-            )}
+            <div className="step-hints">
+              {isLang && kind === 'java' && entryKind === 'source' && !isInline && (
+                <div className="step-hint">{t('pipeline.javaSourceHint')}</div>
+              )}
+              {isLang && isInline && kind === 'java' && (
+                <div className="step-hint">{t('pipeline.javaInlineHint')}</div>
+              )}
+            </div>
 
             <div className="step-grid step-grid-secondary">
+              <label className="step-field step-field-cwd">
+                <span className="step-label">{t('pipeline.labelCwd')}</span>
+                <PathPickerInput
+                  value={s.cwd ?? ''}
+                  onChange={(cwd) => onChange({ cwd: cwd.trim() || undefined }, i)}
+                  kinds={['folder']}
+                  homeVariable
+                  placeholder={t('pipeline.cwdPlaceholder')}
+                />
+              </label>
               <label className="step-field step-field-compact">
                 <span className="step-label">{t('pipeline.labelDisplay')}</span>
                 <select value={s.display} onChange={(e) => onChange({ display: e.target.value as Step['display'] }, i)}>
@@ -384,11 +398,14 @@ export function PipelineEditor({
               </label>
             </div>
 
-            <div className="step-hint">{t('pipeline.timeoutUnlimitedHint')}</div>
-            {showLifecycle && <div className="step-hint">{t('pipeline.lifecycleHint')}</div>}
-            {showLifecycle && s.display === 'foreground' && (
-              <div className="step-hint">{t('pipeline.lifecycleForegroundHint')}</div>
-            )}
+            <div className="step-hints">
+              <div className="step-hint">{t('pipeline.cwdHint')}</div>
+              <div className="step-hint">{t('pipeline.timeoutUnlimitedHint')}</div>
+              {showLifecycle && <div className="step-hint">{t('pipeline.lifecycleHint')}</div>}
+              {showLifecycle && s.display === 'foreground' && (
+                <div className="step-hint">{t('pipeline.lifecycleForegroundHint')}</div>
+              )}
+            </div>
           </div>
         );
       })}
