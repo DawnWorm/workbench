@@ -237,6 +237,11 @@ workbench/
 
 ---
 
+## 文档
+
+- [工作台 Wiki 说明书](docs/wiki/工作台Wiki说明书.html)：按功能分章说明界面、场景与截图、字段用途、数据库设计、执行流程与风险点（单文件 HTML，图片已内嵌）
+- [Markdown 源文件](docs/wiki/工作台Wiki说明书.md)：便于二次编辑，配套截图在 `docs/wiki/screenshots/`
+
 ## License
 
 本项目采用 [MIT License](LICENSE)，可自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本。
