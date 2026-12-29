@@ -218,7 +218,7 @@ REST 接口位于 `/api/`，另提供 `/health`、`/ready` 与两条 WebSocket �
 
 ![查找结果](screenshots/scene-search-results.png)
 
-场景 C：设置 → 查找与索引，含默认目录、开关、类型与 OCR（`screenshots/scene-settings-search.png`）
+场景 C：设置 → 查找与索引，含检索目录（用户自行添加）、开关、类型与 OCR（`screenshots/scene-settings-search.png`）
 
 ![查找与索引设置](screenshots/scene-settings-search.png)
 
@@ -228,7 +228,7 @@ REST 接口位于 `/api/`，另提供 `/health`、`/ready` 与两条 WebSocket �
 
 | 字段 | 用途 |
 |---|---|
-| `defaultDirs` | 默认检索目录绝对路径清单（去重、去嵌套）；高级选项只能选这些目录或其子目录 |
+| `defaultDirs` | 检索目录绝对路径清单（初始为空，由使用者添加，去重、去嵌套）；高级选项只能选这些目录或其子目录 |
 | `contentEnabled` | 内容检索总开关；关闭时仅按文件名检索，已有索引保留但不使用 |
 | `autoRefresh` | 周期性自动增量扫描（默认关）；关闭时仅手动「立即更新」 |
 | `everythingPath` | Windows 下 `es.exe` 手动关联路径，自动探测失败时兜底 |
@@ -536,7 +536,7 @@ REST 接口位于 `/api/`，另提供 `/health`、`/ready` 与两条 WebSocket �
 | `type` | `script-file`（本地脚本文件路径）或 `inline`（直接填写命令/源码） |
 | `command` | 脚本路径或内联命令/源码；支持 `${WB_HOME}`、`${WB_TOOL_NAME}`、`${WB_TOOL_CWD}`、`{{param}}` |
 | `shell` | Shell 解释器：`bash` / `zsh` / `sh` / `cmd` / `powershell`；选 Python / Node / Java 运行时后由解释器接管 |
-| `runtime` | 运行环境：`kind`（`shell` / `python` / `node` / `java`）、`interpreter`、`vmArgs`、`classpath`、`modulePath`、`entry`、`entryKind`（`source` / `jar` / `class` / `module`）、`version`、`env` |
+| `runtime` | 运行环境：`kind`（`shell` / `python` / `node` / `java`）、`interpreter`、`vmArgs`、`classpath`、`modulePath`、`entry`、`entryKind`（`source` / `jar` / `class` / `module`）、`version`、`env`；其中 `vmArgs` / `classpath` / `modulePath` 在步骤卡「运行环境高级项」按行填写 |
 | `variants` | 平台变体 `win` / `posix`，分别覆盖命令、解释器或程序入口；执行前按主机平台取值 |
 | `cwd` | 工作目录；留空用后端进程目录；选中的 Home 下路径会自动转为 `${WB_HOME}` |
 | `timeout` | 超时秒数；`0` 表示不限制；仅对 `lifecycle=once` 生效，到点终止进程树 |
@@ -616,7 +616,7 @@ public class Main {
 
 #### 依赖第三方 JAR 的场景与配置
 
-服务端已完整支持 JVM 依赖路径，最终命令固定按四段式拼装：`java [vmArgs] [-p modulePath] [-cp classpath] <entry> [programArgs]`。其中 `vmArgs` 放 `-Xmx`、`-Dfile.encoding=UTF-8` 等 JVM 参数；`classpath` 对应 `-cp`（路径数组由 `path.delimiter` 连接，macOS/Linux 为 `:`，Windows 为 `;`）；`modulePath` 对应 `-p`（JPMS 模块化）；所有字符串均做 `${NAME}` 变量插值。
+JVM 依赖路径由步骤 `runtime` 承载，服务端与前端界面均已支持；最终命令固定按四段式拼装：`java [vmArgs] [-p modulePath] [-cp classpath] <entry> [programArgs]`。其中 `vmArgs` 放 `-Xmx`、`-Dfile.encoding=UTF-8` 等 JVM 参数；`classpath` 对应 `-cp`（路径数组由 `path.delimiter` 连接，macOS/Linux 为 `:`，Windows 为 `;`）；`modulePath` 对应 `-p`（JPMS 模块化）；所有字符串均做 `${NAME}` 变量插值。
 
 | 场景 | 推荐配置 | 实际命令形态 |
 |---|---|---|
@@ -625,9 +625,9 @@ public class Main {
 | JPMS 模块化应用 | `entryKind=module`，`entry=my.module/com.example.Main`，`modulePath=["${WB_HOME}/mods"]` | `java <vmArgs> -p /path/mods -m my.module/com.example.Main <args>` |
 | 内联 Java 代码需 `import` 第三方库 | 完整源码模式（含 `main`），`runtime.classpath` 指向依赖 jar 目录；JDK 11+ 单文件源码模式可配合 `-cp` | `java -cp "/path/lib/*" <临时目录>/Main.java` |
 
-配置入口：`classpath`、`modulePath`、`vmArgs` 属于 `Runtime` 模型字段，服务端 `resolveRuntime` 与差异同步（`runtime/diff`、`runtime/sync`）均已处理，但当前前端表单没有这三项的编辑控件（界面仅提供 Java `entryKind` 与 `entry` 选择）。因此有两种落地方式：
+配置入口：三个字段均已在步骤卡的「运行环境高级项」中开放编辑，工具启动脚本、模块启停脚本与流水线内联脚本共用同一套控件。`vmArgs` 对所有语言模式显示，`classpath`（-cp）与 `modulePath`（-p）在 Java 模式下显示，每行一条，支持 `${NAME}` 变量；切换模式、入口或来源时会保留已填内容（切出 Java 时才清除 Java 专用路径）。保存时写入 `command.start.steps[i].runtime`，服务端 `resolveRuntime` 按平台拼接分隔符，差异同步（`runtime/diff`、`runtime/sync`）与「最终生效配置」预览均覆盖这三项。已锁定工具需同步差异或重新锁定后，界面改动才会进入生效快照。
 
-1. 通过 API 写入运行时字段（推荐用于可复用工具）：在创建/更新工具或流水线时指定 `command.start.steps[i].runtime`（或在设置中写 `runtime.vmArgs`）：
+也可通过 API 直接写入运行时字段（适合批量生成配置）：
 
 ```json
 {
@@ -635,13 +635,12 @@ public class Main {
   "entryKind": "class",
   "entry": "com.example.Main",
   "classpath": ["${WB_HOME}/lib/*", "${WB_HOME}/app.jar"],
+  "modulePath": ["${WB_HOME}/mods"],
   "vmArgs": ["-Xmx512m", "-Dfile.encoding=UTF-8"]
 }
 ```
 
-写入后在「最终生效配置」预览中可核对 `classpath` / `vmArgs`；若工具已锁定，需同步差异或重新锁定才会生效。
-
-1. 直接写 Shell 命令（无需 API、跨平台需配变体）：将步骤设为 `type=inline`、`shell=bash`、`lifecycle=once`，`command` 直接写 `java -cp "${WB_HOME}/lib/*:${WB_HOME}/app.jar" com.example.Main {{arg}}`；Windows 变体把分隔符改为 `;` 并用 `powershell`。
+需要手写 JVM 命令时，可将步骤设为 `type=inline`、`shell=bash`、`lifecycle=once`，`command` 写 `java -cp "${WB_HOME}/lib/*:${WB_HOME}/app.jar" com.example.Main {{arg}}`；Windows 变体把分隔符改为 `;` 并用 `powershell`。
 
 注意事项：
 
@@ -702,6 +701,10 @@ Shell：`shell` 可选 `bash` / `zsh` / `sh` / `cmd` / `powershell`；`lifecycle
 场景 C：高风险工具执行前二次确认（`screenshots/scene-tools-risk-confirm.png`）
 
 ![高风险执行确认](screenshots/scene-tools-risk-confirm.png)
+
+场景 D：Java 步骤的「运行环境高级项」，配置 VM 参数、Classpath 与 Module path（`screenshots/scene-tools-java-runtime.png`）
+
+![Java 运行时高级配置](screenshots/scene-tools-java-runtime.png)
 
 ### 6.7 字段用途说明
 
@@ -793,7 +796,7 @@ Windows 前台窗口（`display=foreground`）走特殊包装：把内联 PowerS
 - 识别与探测边界：Node / Java 参数识别基于静态文本，动态生成选项无法覆盖；`--help` 探测仍执行脚本，不能保证零副作用；Homebrew 未链接 PATH 或自定义目录的 JDK 可能不出现在候选中。
 - 平台与进程检测：Windows 执行 `.sh` 需自备 Git Bash / WSL；应用状态依赖系统进程查询，复杂 launcher / UWP 可能漏判（安全降级为不显示绿点，不阻止打开）；Windows / Linux 真机验证覆盖有限。
 - 应用列表读取不全：扫描受安装位置与快捷方式规范限制（详见 6.4）：macOS 非标准 `.app` 目录、Windows 便携版与 UWP、Linux AppImage 与隐藏 `.desktop` 都可能缺席；5 分钟缓存内新装应用不会自动出现。所有扫描异常都返回空列表，可在弹窗点「重新扫描」或手动输入 `appId`。
-- Java 第三方依赖配置入口：`classpath` / `modulePath` / `vmArgs` 后端与 API 完整支持，但前端表单尚无编辑控件，需经 API 写入 `runtime` 字段或改用手写 `java -cp` Shell 命令；`-jar` 与 `-cp` 互斥，内联源码依赖需 JDK 11+。
+- Java 第三方依赖边界：`classpath` / `modulePath` / `vmArgs` 可在「运行环境高级项」配置，但界面只按行拆分字符串，不校验路径是否存在或 jar 是否可读，错误路径在执行期才由 JVM 报 `ClassNotFoundException`；`-jar` 与 `-cp` 互斥，内联源码依赖需 JDK 11+。
 - 打开动作边界：Windows「打开方式」候选按扩展名缓存 5 分钟且源自注册表 Applications 项，新装关联程序需等缓存过期；`explorer /select` 对含空格路径在个别 Windows 版本可能失败；书签只调用默认浏览器，不保证页面可达；前台窗口模式无法按 PID 跟踪或获取退出码。
 
 
@@ -806,7 +809,7 @@ Windows 前台窗口（`display=foreground`）走特殊包装：把内联 PowerS
 ### 7.2 解决场景
 
 1. 切换工作环境：在「运行环境」检测本机 Home 与 Python/Node/Java 解释器；锁定工具不受系统默认改动影响，未锁定工具随设置生效。
-1. 配置检索范围与 OCR：添加 `~/code`、`~/Documents` 为默认目录，开启内容检索与 OCR，先预扫描估算体积再建立索引，能力缺失时按内置攻略笔记安装依赖。
+1. 配置检索范围与 OCR：在检索目录 `defaultDirs`（初始为空，由使用者自行添加）中加入 `~/code`、`~/Documents`，开启内容检索与 OCR，先预扫描估算体积再建立索引，能力缺失时按内置攻略笔记安装依赖。
 1. 误删恢复：误删一条流水线或笔记后，到「最近删除」按名称与时间定位并一键恢复；也可批量永久清理快照。
 
 ### 7.3 界面截图

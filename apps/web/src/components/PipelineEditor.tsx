@@ -6,6 +6,7 @@ import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { IconPlus, IconTrash } from './Icons';
 import { shellsForPlatform } from './platform';
 import { RuntimeSelect } from './runtime/RuntimeSelect';
+import { patchRuntime, RuntimeAdvancedFields } from './runtime/RuntimeAdvancedFields';
 
 const MODES: RuntimeKind[] = ['shell', 'python', 'node', 'java'];
 const JAVA_ENTRY_KINDS: JavaEntryKind[] = ['source', 'class', 'jar', 'module'];
@@ -82,7 +83,10 @@ export function PipelineEditor({
             onChange(
               {
                 type: 'inline',
-                runtime: { kind: next, ...(interpreter ? { interpreter } : {}) },
+                runtime: patchRuntime(s.runtime, {
+                  kind: next,
+                  ...(interpreter ? { interpreter } : {}),
+                }),
               },
               i,
             );
@@ -93,12 +97,12 @@ export function PipelineEditor({
             {
               type: 'script-file',
               command: nextEntry,
-              runtime: {
+              runtime: patchRuntime(s.runtime, {
                 kind: next,
                 entry: nextEntry,
                 ...(next === 'java' ? { entryKind } : {}),
                 ...(interpreter ? { interpreter } : {}),
-              },
+              }),
             },
             i,
           );
@@ -112,7 +116,9 @@ export function PipelineEditor({
               {
                 type: 'inline',
                 command: '',
-                runtime: isLang ? { kind, ...(interpreter ? { interpreter } : {}) } : undefined,
+                runtime: isLang
+                  ? patchRuntime(s.runtime, { kind, ...(interpreter ? { interpreter } : {}) })
+                  : undefined,
               },
               i,
             );
@@ -124,12 +130,12 @@ export function PipelineEditor({
               type: 'script-file',
               command: nextEntry,
               runtime: isLang
-                ? {
+                ? patchRuntime(s.runtime, {
                     kind,
                     entry: nextEntry,
                     ...(kind === 'java' ? { entryKind } : {}),
                     ...(interpreter ? { interpreter } : {}),
-                  }
+                  })
                 : undefined,
             },
             i,
@@ -140,12 +146,12 @@ export function PipelineEditor({
           onChange(
             {
               command: value,
-              runtime: {
+              runtime: patchRuntime(s.runtime, {
                 kind,
                 entry: value,
                 ...(kind === 'java' ? { entryKind } : {}),
                 ...(interpreter ? { interpreter } : {}),
-              },
+              }),
             },
             i,
           );
@@ -214,7 +220,7 @@ export function PipelineEditor({
                     onChange={(p) =>
                       onChange(
                         {
-                          runtime: {
+                          runtime: patchRuntime(s.runtime, {
                             kind,
                             ...(isInline
                               ? {}
@@ -223,7 +229,7 @@ export function PipelineEditor({
                                   ...(kind === 'java' ? { entryKind } : {}),
                                 }),
                             ...(p ? { interpreter: p } : {}),
-                          },
+                          }),
                         },
                         i,
                       )
@@ -271,12 +277,12 @@ export function PipelineEditor({
                         onChange={(e) =>
                           onChange(
                             {
-                              runtime: {
+                              runtime: patchRuntime(s.runtime, {
                                 kind,
                                 entry,
                                 entryKind: e.target.value as JavaEntryKind,
                                 ...(interpreter ? { interpreter } : {}),
-                              },
+                              }),
                             },
                             i,
                           )
@@ -406,6 +412,14 @@ export function PipelineEditor({
                 <div className="step-hint">{t('pipeline.lifecycleForegroundHint')}</div>
               )}
             </div>
+
+            {isLang && (
+              <RuntimeAdvancedFields
+                runtime={s.runtime}
+                kind={kind}
+                onChange={(runtime) => onChange({ runtime }, i)}
+              />
+            )}
           </div>
         );
       })}

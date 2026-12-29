@@ -33,6 +33,7 @@ export function RuntimePreview({ toolId }: { toolId: string }) {
     ['entry', data.current.entry],
     ['vmArgs', data.current.vmArgs.join(' ') || '—'],
     ['classpath', data.current.classpath.join(' ') || '—'],
+    ['modulePath', data.current.modulePath.join(' ') || '—'],
     ['env', Object.entries(data.current.env).map(([k, v]) => `${k}=${v}`).join(' ') || '—'],
   ];
 

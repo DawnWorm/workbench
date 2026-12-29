@@ -5143,6 +5143,50 @@ details.agent-block.is-open > summary.agent-block-head::after {
   display: none;
 }
 
+/* 步骤级运行环境高级项：VM 参数与 Java 依赖路径 */
+.runtime-advanced-fields {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.runtime-advanced-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  padding: 2px 0;
+}
+
+.runtime-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.runtime-advanced-summary::after {
+  content: '▾';
+  color: var(--text-tertiary);
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.runtime-advanced-fields[open] > .runtime-advanced-summary::after {
+  content: '▴';
+}
+
+.runtime-advanced-body {
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-advanced-body textarea {
+  resize: vertical;
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .step-hint {
   font-size: 11px;
   line-height: 1.5;

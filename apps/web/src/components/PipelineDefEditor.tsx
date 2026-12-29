@@ -28,6 +28,7 @@ import { AutoGrowTextarea } from '../components/AutoGrowTextarea';
 import { AppPicker } from '../components/AppPicker';
 import { OpenWithModal } from '../components/OpenWithModal';
 import { ParamEditor } from '../components/runtime/ParamEditor';
+import { patchRuntime, RuntimeAdvancedFields } from '../components/runtime/RuntimeAdvancedFields';
 import { CategoryInput, ToggleRow } from '../components/ItemSettings';
 import { PreviewResultModal } from '../components/PreviewResultModal';
 import { notify } from '../components/NoticeHost';
@@ -346,7 +347,9 @@ function InlineScriptFields({
       setStep({
         type: 'inline',
         command: code,
-        runtime: isLang ? { kind, ...(interpreter ? { interpreter } : {}) } : undefined,
+        runtime: isLang
+          ? patchRuntime(step.runtime, { kind, ...(interpreter ? { interpreter } : {}) })
+          : undefined,
       });
       return;
     }
@@ -355,12 +358,12 @@ function InlineScriptFields({
       type: 'script-file',
       command: path,
       runtime: isLang
-        ? {
+        ? patchRuntime(step.runtime, {
             kind,
             entry: path,
             ...(kind === 'java' ? { entryKind } : {}),
             ...(interpreter ? { interpreter } : {}),
-          }
+          })
         : undefined,
     });
   };
@@ -374,7 +377,10 @@ function InlineScriptFields({
       setStep({
         type: 'inline',
         command: step.command,
-        runtime: { kind: k, ...(interpreter ? { interpreter } : {}) },
+        runtime: patchRuntime(step.runtime, {
+          kind: k,
+          ...(interpreter ? { interpreter } : {}),
+        }),
       });
       return;
     }
@@ -382,12 +388,12 @@ function InlineScriptFields({
     setStep({
       type: 'script-file',
       command: nextEntry,
-      runtime: {
+      runtime: patchRuntime(step.runtime, {
         kind: k,
         entry: nextEntry,
         ...(k === 'java' ? { entryKind } : {}),
         ...(interpreter ? { interpreter } : {}),
-      },
+      }),
     });
   };
 
@@ -395,12 +401,12 @@ function InlineScriptFields({
     setFileDraft(value);
     setStep({
       command: value,
-      runtime: {
+      runtime: patchRuntime(step.runtime, {
         kind,
         entry: value,
         ...(kind === 'java' ? { entryKind } : {}),
         ...(interpreter ? { interpreter } : {}),
-      },
+      }),
     });
   };
 
@@ -408,7 +414,10 @@ function InlineScriptFields({
     setInlineDraft(value);
     setStep({
       command: value,
-      runtime: { kind, ...(interpreter ? { interpreter } : {}) },
+      runtime: patchRuntime(step.runtime, {
+        kind,
+        ...(interpreter ? { interpreter } : {}),
+      }),
     });
   };
 
@@ -481,12 +490,12 @@ function InlineScriptFields({
                   value={entryKind}
                   onChange={(e) =>
                     setStep({
-                      runtime: {
+                      runtime: patchRuntime(step.runtime, {
                         kind,
                         entry,
                         entryKind: e.target.value as JavaEntryKind,
                         ...(interpreter ? { interpreter } : {}),
-                      },
+                      }),
                     })
                   }
                 >
@@ -582,6 +591,14 @@ function InlineScriptFields({
         {isLang && isInline && kind === 'java' && <div className="step-hint">{t('pipeline.javaInlineHint')}</div>}
         <div className="step-hint">{t('pipeline.cwdHint')}</div>
       </div>
+
+      {isLang && (
+        <RuntimeAdvancedFields
+          runtime={step.runtime}
+          kind={kind}
+          onChange={(runtime) => setStep({ runtime })}
+        />
+      )}
 
       <details className="form-section advanced-settings">
         <summary className="advanced-summary">
